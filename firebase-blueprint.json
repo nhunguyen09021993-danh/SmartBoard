@@ -45,6 +45,57 @@
         }
       },
       "required": ["roomId", "groupName", "members", "imageUrl", "storagePath", "createdAtMs", "createdAt"]
+    },
+    "RoomSession": {
+      "title": "RoomSession",
+      "description": "Real-time teacher remote control and board state synchronization between desktop TV and mobile phone.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Room identifier matching document ID.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "passcode": {
+          "type": "string",
+          "description": "Teacher secret passcode (4-12 characters) for remote mobile control.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "layoutMode": {
+          "type": "string",
+          "enum": ["single", "split-compare", "split-whiteboard"],
+          "description": "Current display mode on the teacher board."
+        },
+        "selectedPrimaryId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Currently selected primary submission ID."
+        },
+        "selectedSecondaryId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Currently selected secondary submission ID."
+        },
+        "boardStatesJson": {
+          "type": "string",
+          "maxLength": 850000,
+          "description": "Serialized real-time strokes, zoom, pan, rotation, filter, and laser pointer for all active boards."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Client instance ID that last updated the session state."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds."
+        }
+      },
+      "required": ["roomId", "passcode", "layoutMode", "selectedPrimaryId", "selectedSecondaryId", "boardStatesJson", "updatedBy", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -53,6 +104,12 @@
         "$ref": "#/entities/Submission"
       },
       "description": "Stores real-time student worksheet submissions for classroom projection."
+    },
+    "/roomSessions/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/RoomSession"
+      },
+      "description": "Synchronizes real-time board annotations, zoom/pan, and passcode between teacher PC and teacher mobile phone."
     }
   }
 }

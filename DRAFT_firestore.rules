@@ -41,14 +41,49 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidRoomSession(data, roomId) {
+      return data.keys().hasAll(['roomId', 'passcode', 'layoutMode', 'selectedPrimaryId', 'selectedSecondaryId', 'boardStatesJson', 'updatedBy', 'updatedAtMs'])
+        && data.keys().hasOnly(['roomId', 'passcode', 'layoutMode', 'selectedPrimaryId', 'selectedSecondaryId', 'boardStatesJson', 'updatedBy', 'updatedAtMs'])
+        && data.roomId is string
+        && data.roomId == roomId
+        && data.roomId.size() >= 4
+        && data.roomId.size() <= 12
+        && data.roomId.matches('^[A-Z0-9]+$')
+        && data.passcode is string
+        && data.passcode.size() >= 4
+        && data.passcode.size() <= 12
+        && data.passcode.matches('^[A-Z0-9]+$')
+        && data.layoutMode is string
+        && (data.layoutMode == 'single' || data.layoutMode == 'split-compare' || data.layoutMode == 'split-whiteboard')
+        && data.selectedPrimaryId is string
+        && data.selectedPrimaryId.size() <= 128
+        && data.selectedSecondaryId is string
+        && data.selectedSecondaryId.size() <= 128
+        && data.boardStatesJson is string
+        && data.boardStatesJson.size() <= 850000
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 64
+        && (data.updatedAtMs is int || data.updatedAtMs is float)
+        && data.updatedAtMs > 0;
+    }
+
     match /submissions/{submissionId} {
-      // Classroom sessions are frictionless (no student login required per spec).
-      // Allow get and list when matching roomId orcreatedAtMs queries.
       allow get: if isValidId(submissionId) && existing().roomId.size() >= 4;
       allow list: if existing().roomId.size() >= 4 || existing().createdAtMs >= 0;
       allow create: if isValidId(submissionId) && isValidSubmission(incoming());
       allow update: if false;
       allow delete: if isValidId(submissionId) && existing().roomId.size() >= 4;
+    }
+
+    match /roomSessions/{roomId} {
+      allow get: if isValidId(roomId) && existing().roomId == roomId;
+      allow list: if existing().updatedAtMs >= 0;
+      allow create: if isValidId(roomId) && isValidRoomSession(incoming(), roomId);
+      allow update: if isValidId(roomId)
+        && isValidRoomSession(incoming(), roomId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['passcode', 'layoutMode', 'selectedPrimaryId', 'selectedSecondaryId', 'boardStatesJson', 'updatedBy', 'updatedAtMs']);
+      allow delete: if isValidId(roomId) && existing().roomId == roomId;
     }
   }
 }

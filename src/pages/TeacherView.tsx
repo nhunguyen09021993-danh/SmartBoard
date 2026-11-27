@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   collection,
   query,
@@ -8,6 +9,7 @@ import {
   serverTimestamp,
   deleteDoc,
   doc,
+  setDoc,
 } from 'firebase/firestore';
 import { ref, deleteObject } from 'firebase/storage';
 import {
@@ -24,6 +26,11 @@ import {
   AlertCircle,
   BookOpen,
   X,
+  Maximize2,
+  Minimize2,
+  Smartphone,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   db,
@@ -35,13 +42,20 @@ import {
   OperationType,
 } from '../firebase';
 import { QRCodeModal } from '../components/QRCodeModal';
-import { InteractiveBoard } from '../components/InteractiveBoard';
+import { TeacherRemoteModal } from '../components/TeacherRemoteModal';
+import { InteractiveBoard, SharedBoardItemState } from '../components/InteractiveBoard';
 import { PWAInstallButton, OfflineIndicator } from '../components/PWAInstallButton';
 import { generateSampleStudentWorksheet } from '../utils/imageCompression';
 
 type ViewLayoutMode = 'single' | 'split-compare' | 'split-whiteboard';
 
-function getInitialRoomCode(): string {
+function getInitialRoomCode(urlRoomParam: string | null): string {
+  if (urlRoomParam) {
+    const cleaned = urlRoomParam.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleaned.length >= 4 && cleaned.length <= 12) {
+      return cleaned;
+    }
+  }
   const saved = localStorage.getItem('educam_teacher_room_id');
   if (saved && /^[A-Z0-9]{4,12}$/.test(saved)) {
     return saved;
@@ -55,21 +69,108 @@ function getInitialRoomCode(): string {
   return code;
 }
 
+function getInitialPasscode(): string {
+  const saved = localStorage.getItem('educam_teacher_passcode');
+  if (saved && /^[A-Z0-9]{4,12}$/.test(saved)) {
+    return saved;
+  }
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let pass = '';
+  for (let i = 0; i < 6; i++) {
+    pass += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  localStorage.setItem('educam_teacher_passcode', pass);
+  return pass;
+}
+
 export const TeacherView: React.FC = () => {
-  const [roomId, setRoomId] = useState<string>(getInitialRoomCode);
+  const [searchParams] = useSearchParams();
+  const urlRoom = searchParams.get('room');
+  const urlPass = (searchParams.get('pass') || '').trim().toUpperCase();
+  const isRemoteMode = searchParams.get('remote') === '1';
+
+  // Mã định danh phiên thiết bị hiện tại (để phân biệt thao tác từ Máy tính và Điện thoại Giáo viên)
+  const clientIdRef = useRef<string>(
+    `client_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`
+  );
+
+  const [roomId, setRoomId] = useState<string>(() => getInitialRoomCode(urlRoom));
+  const [passcode, setPasscode] = useState<string>(getInitialPasscode);
+  const [remoteServerPasscode, setRemoteServerPasscode] = useState<string | null>(null);
+  const [enteredPasscodeInput, setEnteredPasscodeInput] = useState<string>(urlPass);
+  const [isRemoteUnlocked, setIsRemoteUnlocked] = useState<boolean>(false);
+
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [selectedPrimaryId, setSelectedPrimaryId] = useState<string | null>(null);
   const [selectedSecondaryId, setSelectedSecondaryId] = useState<string | null>(null);
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(!isRemoteMode);
   const [isQRExpanded, setIsQRExpanded] = useState<boolean>(false);
+  const [isTeacherModalOpen, setIsTeacherModalOpen] = useState<boolean>(false);
+  const [isProjectingBoard, setIsProjectingBoard] = useState<boolean>(false);
   const [layoutMode, setLayoutMode] = useState<ViewLayoutMode>('single');
+
+  // Trạng thái đồng bộ nét vẽ, zoom/pan, xoay, bộ lọc màu giữa Máy tính và Điện thoại Giáo viên
+  const [sharedBoardsMap, setSharedBoardsMap] = useState<Record<string, SharedBoardItemState>>({});
+  const sharedBoardsRef = useRef<Record<string, SharedBoardItemState>>({});
 
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
-  // 1. Chạy ngầm dọn dẹp bài nộp cũ quá 24 giờ mỗi khi mở màn hình Giáo viên
+  // Hàm đẩy trạng thái phiên điều khiển lên Firestore (/roomSessions/{roomId})
+  const pushRoomSessionToFirestore = useCallback(
+    async (overrides?: {
+      nextPasscode?: string;
+      nextLayoutMode?: ViewLayoutMode;
+      nextPrimaryId?: string | null;
+      nextSecondaryId?: string | null;
+      nextBoardsMap?: Record<string, SharedBoardItemState>;
+    }) => {
+      if (isRemoteMode && !isRemoteUnlocked) return;
+
+      const activePass =
+        overrides?.nextPasscode ||
+        (isRemoteMode && remoteServerPasscode ? remoteServerPasscode : passcode);
+      const activeLayout = overrides?.nextLayoutMode || layoutMode;
+      const activePrimary =
+        overrides?.nextPrimaryId !== undefined ? overrides.nextPrimaryId : selectedPrimaryId;
+      const activeSecondary =
+        overrides?.nextSecondaryId !== undefined ? overrides.nextSecondaryId : selectedSecondaryId;
+      const activeBoards =
+        overrides?.nextBoardsMap !== undefined ? overrides.nextBoardsMap : sharedBoardsRef.current;
+
+      const sessionDocRef = doc(db, 'roomSessions', roomId);
+      const serializedBoards = JSON.stringify(activeBoards);
+
+      try {
+        await setDoc(sessionDocRef, {
+          roomId,
+          passcode: activePass,
+          layoutMode: activeLayout,
+          selectedPrimaryId: activePrimary || '',
+          selectedSecondaryId: activeSecondary || '',
+          boardStatesJson: serializedBoards.length <= 840000 ? serializedBoards : '{}',
+          updatedBy: clientIdRef.current,
+          updatedAtMs: Date.now(),
+        });
+      } catch (err) {
+        console.warn('Không thể đồng bộ trạng thái điều khiển phòng:', err);
+      }
+    },
+    [
+      isRemoteMode,
+      isRemoteUnlocked,
+      remoteServerPasscode,
+      passcode,
+      layoutMode,
+      selectedPrimaryId,
+      selectedSecondaryId,
+      roomId,
+    ]
+  );
+
+  // 1. Chạy ngầm dọn dẹp bài nộp cũ quá 24 giờ
   useEffect(() => {
     cleanupExpiredSubmissions().then((deletedCount) => {
       if (deletedCount > 0) {
@@ -79,7 +180,73 @@ export const TeacherView: React.FC = () => {
     });
   }, []);
 
-  // 2. Lắng nghe danh sách bài nộp thời gian thực từ Cloud Firestore theo roomId
+  // 2. Lắng nghe đồng bộ thời gian thực từ /roomSessions/{roomId} (Đồng bộ 2 chiều Máy tính <-> Điện thoại GV)
+  useEffect(() => {
+    const sessionDocRef = doc(db, 'roomSessions', roomId);
+
+    const unsubscribe = onSnapshot(
+      sessionDocRef,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          // Nếu máy tính giáo viên mở phòng mới, khởi tạo ngay phiên điều khiển
+          if (!isRemoteMode) {
+            pushRoomSessionToFirestore();
+          }
+          return;
+        }
+
+        const data = docSnap.data();
+        const serverPass = String(data.passcode || '');
+        setRemoteServerPasscode(serverPass);
+
+        // Kiểm tra mở khóa tự động nếu Giáo viên quét mã QR có kèm ?pass=XXXXXX
+        if (isRemoteMode) {
+          if (urlPass && urlPass === serverPass) {
+            setIsRemoteUnlocked(true);
+          }
+        } else if (serverPass && serverPass !== passcode) {
+          setPasscode(serverPass);
+          localStorage.setItem('educam_teacher_passcode', serverPass);
+        }
+
+        // Nếu bản cập nhật đến từ thiết bị kia (ví dụ Điện thoại sửa bài -> Máy tính cập nhật theo ngay lập tức)
+        if (data.updatedBy && data.updatedBy !== clientIdRef.current) {
+          if (
+            data.layoutMode === 'single' ||
+            data.layoutMode === 'split-compare' ||
+            data.layoutMode === 'split-whiteboard'
+          ) {
+            setLayoutMode(data.layoutMode);
+          }
+          if (typeof data.selectedPrimaryId === 'string' && data.selectedPrimaryId.length > 0) {
+            setSelectedPrimaryId(data.selectedPrimaryId);
+          }
+          if (typeof data.selectedSecondaryId === 'string' && data.selectedSecondaryId.length > 0) {
+            setSelectedSecondaryId(data.selectedSecondaryId);
+          }
+          if (typeof data.boardStatesJson === 'string' && data.boardStatesJson.length > 0) {
+            try {
+              const parsed = JSON.parse(data.boardStatesJson) as Record<
+                string,
+                SharedBoardItemState
+              >;
+              sharedBoardsRef.current = parsed;
+              setSharedBoardsMap(parsed);
+            } catch {
+              // Ignore malformed JSON
+            }
+          }
+        }
+      },
+      (err) => {
+        console.warn('Lỗi lắng nghe roomSessions:', err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [roomId, isRemoteMode, urlPass]);
+
+  // 3. Lắng nghe danh sách bài nộp thời gian thực từ Cloud Firestore theo roomId
   useEffect(() => {
     const submissionsRef = collection(db, 'submissions');
     const q = query(submissionsRef, where('roomId', '==', roomId));
@@ -101,11 +268,9 @@ export const TeacherView: React.FC = () => {
           };
         });
 
-        // Sắp xếp bài mới nộp lên đầu danh sách
         items.sort((a, b) => b.createdAtMs - a.createdAtMs);
         setSubmissions(items);
 
-        // Tự động chọn bài mới nhất nếu bảng đang trống
         if (items.length > 0) {
           setSelectedPrimaryId((prev) => {
             if (prev && items.some((it) => it.id === prev)) return prev;
@@ -128,18 +293,99 @@ export const TeacherView: React.FC = () => {
     return () => unsubscribe();
   }, [roomId]);
 
+  // Lắng nghe phím Esc để thoát chế độ Chiếu màn hình
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isProjectingBoard) {
+        setIsProjectingBoard(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isProjectingBoard]);
+
+  // Bật/Tắt chế độ "Chiếu màn hình" (Tận dụng tối đa 100% khung hình cho bảng chiếu như ảnh mẫu)
+  const handleToggleProjectBoard = async () => {
+    const nextState = !isProjectingBoard;
+    setIsProjectingBoard(nextState);
+
+    if (nextState) {
+      setIsSidebarOpen(false);
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // Trong iframe có thể không bật native fullscreen, chế độ Chiếu màn hình vẫn phóng tối đa 100% viewport
+      }
+    } else {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
   const handleChangeRoom = (newRoomId: string) => {
     localStorage.setItem('educam_teacher_room_id', newRoomId);
     setRoomId(newRoomId);
     setSelectedPrimaryId(null);
     setSelectedSecondaryId(null);
+    sharedBoardsRef.current = {};
+    setSharedBoardsMap({});
   };
 
-  // Xóa toàn bộ bài nộp trong phòng hiện tại
+  const handleChangePasscode = (newPasscode: string) => {
+    localStorage.setItem('educam_teacher_passcode', newPasscode);
+    setPasscode(newPasscode);
+    pushRoomSessionToFirestore({ nextPasscode: newPasscode });
+    setStatusToast(`Đã cập nhật Passcode Giáo viên mới: ${newPasscode}`);
+    setTimeout(() => setStatusToast(null), 3500);
+  };
+
+  const handleSelectLayoutMode = (mode: ViewLayoutMode) => {
+    setLayoutMode(mode);
+    pushRoomSessionToFirestore({ nextLayoutMode: mode });
+  };
+
+  const handleSelectPrimarySubmission = (id: string) => {
+    setSelectedPrimaryId(id);
+    pushRoomSessionToFirestore({ nextPrimaryId: id });
+  };
+
+  const handleSelectSecondarySubmission = (id: string) => {
+    setSelectedSecondaryId(id);
+    pushRoomSessionToFirestore({ nextSecondaryId: id });
+  };
+
+  // Khi giáo viên vẽ, xoay, lọc màu, zoom/pan trên bảng -> đồng bộ ngay lên Firestore
+  const handleSyncBoardState = useCallback(
+    (boardKey: string, nextState: SharedBoardItemState) => {
+      const updatedMap = {
+        ...sharedBoardsRef.current,
+        [boardKey]: nextState,
+      };
+      sharedBoardsRef.current = updatedMap;
+      setSharedBoardsMap(updatedMap);
+      pushRoomSessionToFirestore({ nextBoardsMap: updatedMap });
+    },
+    [pushRoomSessionToFirestore]
+  );
+
   const handleConfirmClearRoom = async () => {
     setIsClearing(true);
     try {
       const count = await clearRoomSubmissions(roomId);
+      sharedBoardsRef.current = {};
+      setSharedBoardsMap({});
+      await pushRoomSessionToFirestore({
+        nextPrimaryId: '',
+        nextSecondaryId: '',
+        nextBoardsMap: {},
+      });
       setShowClearConfirm(false);
       setStatusToast(`Đã dọn sạch ${count} bài nộp trong phòng ${roomId}.`);
       setTimeout(() => setStatusToast(null), 3500);
@@ -148,7 +394,6 @@ export const TeacherView: React.FC = () => {
     }
   };
 
-  // Xóa 1 bài nộp lẻ trong danh sách
   const handleDeleteSingleSubmission = async (
     e: React.MouseEvent,
     sub: SubmissionRecord
@@ -159,7 +404,7 @@ export const TeacherView: React.FC = () => {
         try {
           await deleteObject(ref(storage, sub.storagePath));
         } catch {
-          // Bỏ qua nếu không có trên Storage
+          // Ignore
         }
       }
       await deleteDoc(doc(db, 'submissions', sub.id));
@@ -168,7 +413,6 @@ export const TeacherView: React.FC = () => {
     }
   };
 
-  // Tạo nhanh bài mẫu lên Firestore để giáo viên thử nghiệm ngay trên Tivi lớp học
   const handleCreateSampleSubmission = async (type: 'math' | 'science') => {
     const sampleDataUrl = generateSampleStudentWorksheet(type);
     const payload = {
@@ -193,6 +437,58 @@ export const TeacherView: React.FC = () => {
     }
   };
 
+  // Màn hình xác thực Passcode khi truy cập chế độ Điều khiển từ xa của Giáo viên (?remote=1) mà chưa đúng Passcode
+  const handleVerifyRemotePasscode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = enteredPasscodeInput.trim().toUpperCase();
+    if (remoteServerPasscode && cleaned === remoteServerPasscode) {
+      setIsRemoteUnlocked(true);
+    } else {
+      setStatusToast('Passcode Giáo viên chưa chính xác. Vui lòng xem trên máy tính Giáo viên.');
+      setTimeout(() => setStatusToast(null), 3500);
+    }
+  };
+
+  if (isRemoteMode && !isRemoteUnlocked) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-slate-900 p-6 sm:p-8 shadow-2xl text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h1 className="mt-4 text-xl font-extrabold text-white">
+            Xác thực Điều khiển Giáo viên
+          </h1>
+          <p className="mt-1.5 text-xs sm:text-sm text-slate-400">
+            Nhập Passcode của phòng <strong className="font-mono text-sky-400">{roomId}</strong> để điều khiển và chấm chữa bài từ điện thoại
+          </p>
+
+          <form onSubmit={handleVerifyRemotePasscode} className="mt-6 space-y-4">
+            <input
+              type="text"
+              value={enteredPasscodeInput}
+              onChange={(e) => setEnteredPasscodeInput(e.target.value.toUpperCase())}
+              placeholder="Nhập Passcode Giáo viên"
+              maxLength={12}
+              className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3.5 text-center font-mono text-2xl font-extrabold tracking-widest text-amber-400 uppercase focus:border-amber-400 focus:outline-none"
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="w-full rounded-2xl bg-amber-500 py-3.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
+            >
+              Mở Bảng điều khiển Giáo viên
+            </button>
+          </form>
+
+          {statusToast && (
+            <p className="mt-4 text-xs font-semibold text-rose-400">{statusToast}</p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const primarySubmission =
     submissions.find((s) => s.id === selectedPrimaryId) || submissions[0] || null;
   const secondarySubmission =
@@ -215,95 +511,146 @@ export const TeacherView: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-screen bg-slate-950 text-slate-100 overflow-hidden">
-      {/* Top Bar chuẩn cho Tivi / Bảng tương tác lớp học */}
-      <header className="flex items-center justify-between gap-4 border-b border-slate-800 bg-slate-900 px-4 py-2.5 shrink-0">
-        {/* Khu vực 1: Thương hiệu & Nút đóng/mở Sidebar */}
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setIsSidebarOpen((v) => !v)}
-            title={isSidebarOpen ? 'Thu gọn danh sách bài nộp' : 'Mở danh sách bài nộp'}
-            className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {isSidebarOpen ? (
-              <PanelLeftClose className="w-4 h-4 text-sky-400" />
-            ) : (
-              <PanelLeftOpen className="w-4 h-4 text-sky-400" />
+      {/* Ẩn hoàn toàn Header khi đang bật chế độ "Chiếu màn hình" để phóng tối đa Bảng chiếu như hình mẫu */}
+      {!isProjectingBoard && (
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2 shrink-0">
+          {/* Khu vực 1: Mở/đóng danh sách bài nộp & Thương hiệu */}
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setIsSidebarOpen((v) => !v)}
+              title={isSidebarOpen ? 'Thu gọn danh sách bài nộp' : 'Mở danh sách bài nộp'}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isSidebarOpen ? (
+                <PanelLeftClose className="w-4 h-4 text-sky-400" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4 text-sky-400" />
+              )}
+              <span>Bài nộp ({submissions.length})</span>
+            </button>
+
+            <div className="hidden sm:flex items-center gap-2">
+              <Presentation className="w-5 h-5 text-sky-400 shrink-0" />
+              <span className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
+                SmartBoard
+              </span>
+            </div>
+
+            {isRemoteMode && (
+              <span className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-500/40 px-2 py-1 text-[11px] font-bold text-amber-300">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Điện thoại GV</span>
+              </span>
             )}
-            <span>Bài nộp ({submissions.length})</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            <Presentation className="w-5 h-5 text-sky-400 shrink-0" />
-            <span className="text-base font-extrabold tracking-tight text-white whitespace-nowrap">
-              EduCam & SmartBoard
-            </span>
           </div>
-        </div>
 
-        {/* Khu vực 2: Chế độ hiển thị 1 màn hình / So sánh song song 2 bài / Bảng trắng */}
-        <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
-          <button
-            onClick={() => setLayoutMode('single')}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              layoutMode === 'single'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Square className="w-3.5 h-3.5" />
-            <span>1 Màn hình</span>
-          </button>
-          <button
-            onClick={() => setLayoutMode('split-compare')}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              layoutMode === 'split-compare'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Columns className="w-3.5 h-3.5" />
-            <span>So sánh 2 nhóm</span>
-          </button>
-          <button
-            onClick={() => setLayoutMode('split-whiteboard')}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              layoutMode === 'split-whiteboard'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Bài làm + Bảng trắng</span>
-          </button>
-        </div>
+          {/* Khu vực 2: Chế độ hiển thị 1 màn hình / So sánh 2 nhóm / Bài làm + Bảng trắng */}
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+            <button
+              onClick={() => handleSelectLayoutMode('single')}
+              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                layoutMode === 'single'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Square className="w-3.5 h-3.5" />
+              <span>1 Màn hình</span>
+            </button>
+            <button
+              onClick={() => handleSelectLayoutMode('split-compare')}
+              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                layoutMode === 'split-compare'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Columns className="w-3.5 h-3.5" />
+              <span>So sánh 2 nhóm</span>
+            </button>
+            <button
+              onClick={() => handleSelectLayoutMode('split-whiteboard')}
+              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                layoutMode === 'split-whiteboard'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Bài làm + Bảng trắng</span>
+            </button>
+          </div>
 
-        {/* Khu vực 3: Mã phòng QR, Dọn sạch phòng & Cài đặt PWA */}
-        <div className="flex items-center gap-2.5">
-          <QRCodeModal
-            roomId={roomId}
-            onChangeRoom={handleChangeRoom}
-            isExpanded={isQRExpanded}
-            onToggleExpand={() => setIsQRExpanded((v) => !v)}
-          />
+          {/* Khu vực 3: Nút Chiếu màn hình, Nút Giáo viên (Passcode & QR), Mã phòng học sinh, Dọn phòng */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Nút CHIẾU MÀN HÌNH theo yêu cầu để phóng tối đa vùng bảng chiếu */}
+            <button
+              onClick={handleToggleProjectBoard}
+              title="Chiếu màn hình: Ẩn các thanh phụ để phóng tối đa vùng bảng chiếu giúp học sinh quan sát rõ nhất"
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Chiếu màn hình</span>
+            </button>
 
-          <button
-            onClick={() => setShowClearConfirm(true)}
-            disabled={submissions.length === 0}
-            title="Xóa ngay toàn bộ ảnh và dữ liệu của phòng học hiện tại"
-            className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-600 hover:text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Dọn sạch phòng</span>
-          </button>
+            {/* Nút GIÁO VIÊN: Mở Passcode & Mã QR riêng cho Giáo viên quét điều khiển từ điện thoại */}
+            <button
+              onClick={() => setIsTeacherModalOpen(true)}
+              title="Mở mã QR & Passcode dành riêng cho Giáo viên để cầm điện thoại điều khiển và sửa bài từ xa"
+              className="flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Giáo viên</span>
+            </button>
 
-          <PWAInstallButton />
-        </div>
-      </header>
+            <QRCodeModal
+              roomId={roomId}
+              onChangeRoom={handleChangeRoom}
+              isExpanded={isQRExpanded}
+              onToggleExpand={() => setIsQRExpanded((v) => !v)}
+            />
+
+            <button
+              onClick={() => setShowClearConfirm(true)}
+              disabled={submissions.length === 0}
+              title="Xóa ngay toàn bộ ảnh và dữ liệu của phòng học hiện tại"
+              className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-600 hover:text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Dọn sạch phòng</span>
+            </button>
+
+            <PWAInstallButton />
+          </div>
+        </header>
+      )}
 
       {/* Vùng thân chính: Sidebar danh sách bài nộp + Khu vực Bảng tương tác */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Sidebar Danh sách bài nộp thời gian thực */}
-        {isSidebarOpen && (
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+        {/* Nút thu nhỏ nổi gọn ở góc trên khi đang ở chế độ Chiếu màn hình để giáo viên thoát hoặc mở nhanh QR */}
+        {isProjectingBoard && (
+          <div className="fixed top-2 right-44 z-40 flex items-center gap-1.5">
+            <button
+              onClick={() => setIsTeacherModalOpen(true)}
+              title="Mở mã QR điều khiển từ điện thoại Giáo viên"
+              className="flex items-center gap-1 rounded-xl border border-amber-500/40 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 shadow-lg cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Giáo viên</span>
+            </button>
+            <button
+              onClick={handleToggleProjectBoard}
+              title="Thoát chế độ Chiếu màn hình (Esc)"
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white shadow-lg cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5 text-sky-400" />
+              <span>Thoát chiếu</span>
+            </button>
+          </div>
+        )}
+
+        {/* Sidebar Danh sách bài nộp thời gian thực (Ẩn khi đang bật Chiếu màn hình) */}
+        {isSidebarOpen && !isProjectingBoard && (
           <aside className="flex flex-col w-72 border-r border-slate-800 bg-slate-900/80 shrink-0">
             <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
               <div>
@@ -311,7 +658,7 @@ export const TeacherView: React.FC = () => {
                   Danh sách bài nộp
                 </h2>
                 <p className="text-[11px] text-slate-400">
-                  Đồng bộ tức thì khi học sinh bấm gửi
+                  Chạm vào bài để chiếu lên Tivi & sửa bài
                 </p>
               </div>
               <button
@@ -337,7 +684,7 @@ export const TeacherView: React.FC = () => {
                   onClick={() => setIsQRExpanded(true)}
                   className="mt-4 w-full rounded-xl bg-sky-600/20 border border-sky-500/40 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-600 hover:text-white transition-colors cursor-pointer"
                 >
-                  Phóng to Mã QR
+                  Phóng to Mã QR Học sinh
                 </button>
               </div>
             ) : (
@@ -350,7 +697,7 @@ export const TeacherView: React.FC = () => {
                   return (
                     <div
                       key={item.id}
-                      onClick={() => setSelectedPrimaryId(item.id)}
+                      onClick={() => handleSelectPrimarySubmission(item.id)}
                       className={`group relative rounded-2xl border p-2.5 transition-all cursor-pointer ${
                         isPrimary
                           ? 'border-sky-500 bg-sky-500/10 shadow-md'
@@ -359,7 +706,7 @@ export const TeacherView: React.FC = () => {
                           : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
                       }`}
                     >
-                      <div className="relative h-32 w-full overflow-hidden rounded-xl bg-slate-900 border border-slate-800">
+                      <div className="relative h-28 w-full overflow-hidden rounded-xl bg-slate-900 border border-slate-800">
                         <img
                           src={item.imageUrl}
                           alt={item.groupName}
@@ -397,14 +744,13 @@ export const TeacherView: React.FC = () => {
                           </p>
                         )}
 
-                        {/* Nếu đang ở chế độ So sánh 2 nhóm, cho phép chọn bài vào Cột 1 hoặc Cột 2 */}
                         {layoutMode === 'split-compare' && (
                           <div
                             className="mt-2 flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
-                              onClick={() => setSelectedPrimaryId(item.id)}
+                              onClick={() => handleSelectPrimarySubmission(item.id)}
                               className={`flex-1 rounded-lg py-1 text-[11px] font-semibold cursor-pointer ${
                                 isPrimary
                                   ? 'bg-sky-600 text-white'
@@ -414,7 +760,7 @@ export const TeacherView: React.FC = () => {
                               Bảng Trái (1)
                             </button>
                             <button
-                              onClick={() => setSelectedSecondaryId(item.id)}
+                              onClick={() => handleSelectSecondarySubmission(item.id)}
                               className={`flex-1 rounded-lg py-1 text-[11px] font-semibold cursor-pointer ${
                                 isSecondary
                                   ? 'bg-amber-500 text-slate-950 font-bold'
@@ -434,7 +780,7 @@ export const TeacherView: React.FC = () => {
           </aside>
         )}
 
-        {/* Vùng Bảng tương tác chính (1 màn hình hoặc Chia đôi Split-Screen) */}
+        {/* Vùng Bảng tương tác chính (Chiếm 100% diện tích khi bật Chiếu màn hình) */}
         <main className="flex-1 flex min-w-0 h-full overflow-hidden">
           {layoutMode === 'single' && (
             <div className="flex-1 h-full min-w-0">
@@ -443,6 +789,10 @@ export const TeacherView: React.FC = () => {
                 boardTitle={primarySubmission ? primarySubmission.groupName : undefined}
                 onOpenQR={() => setIsQRExpanded(true)}
                 onLoadSample={handleCreateSampleSubmission}
+                sharedState={
+                  primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
+                }
+                onSyncState={handleSyncBoardState}
               />
             </div>
           )}
@@ -459,6 +809,10 @@ export const TeacherView: React.FC = () => {
                   }
                   onOpenQR={() => setIsQRExpanded(true)}
                   onLoadSample={handleCreateSampleSubmission}
+                  sharedState={
+                    primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
+                  }
+                  onSyncState={handleSyncBoardState}
                 />
               </div>
               <div className="h-full min-w-0 overflow-hidden">
@@ -471,6 +825,10 @@ export const TeacherView: React.FC = () => {
                   }
                   onOpenQR={() => setIsQRExpanded(true)}
                   onLoadSample={handleCreateSampleSubmission}
+                  sharedState={
+                    secondarySubmission ? sharedBoardsMap[secondarySubmission.id] : undefined
+                  }
+                  onSyncState={handleSyncBoardState}
                 />
               </div>
             </div>
@@ -488,6 +846,10 @@ export const TeacherView: React.FC = () => {
                   }
                   onOpenQR={() => setIsQRExpanded(true)}
                   onLoadSample={handleCreateSampleSubmission}
+                  sharedState={
+                    primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
+                  }
+                  onSyncState={handleSyncBoardState}
                 />
               </div>
               <div className="h-full min-w-0 overflow-hidden">
@@ -495,6 +857,8 @@ export const TeacherView: React.FC = () => {
                   submission={null}
                   isWhiteboard={true}
                   boardTitle="Bảng trắng Giáo viên (Lời giải chuẩn)"
+                  sharedState={sharedBoardsMap['whiteboard-main']}
+                  onSyncState={handleSyncBoardState}
                 />
               </div>
             </div>
@@ -502,24 +866,35 @@ export const TeacherView: React.FC = () => {
         </main>
       </div>
 
-      {/* Ghi chú tự động xóa sau 24 giờ ở góc dưới màn hình giáo viên */}
-      <footer className="flex items-center justify-between border-t border-slate-800/80 bg-slate-900 px-4 py-1.5 text-xs text-slate-400 shrink-0">
-        <span>
-          Dữ liệu bài làm được lưu tự động trong 24 giờ để giáo viên tải về, sau đó hệ thống tự động xóa.
-        </span>
-        <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
-          <span>Phòng: {roomId}</span>
-          <span>·</span>
-          <a
-            href={`/upload?room=${encodeURIComponent(roomId)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sky-400 hover:underline"
-          >
-            Mở giao diện nộp bài của Học sinh →
-          </a>
-        </div>
-      </footer>
+      {/* Ẩn Footer khi đang bật chế độ Chiếu màn hình để tối đa không gian bảng */}
+      {!isProjectingBoard && (
+        <footer className="flex items-center justify-between border-t border-slate-800/80 bg-slate-900 px-4 py-1.5 text-xs text-slate-400 shrink-0">
+          <span className="truncate">
+            Dữ liệu bài làm được lưu tự động trong 24 giờ để giáo viên tải về, sau đó hệ thống tự động xóa.
+          </span>
+          <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400 shrink-0">
+            <span>Phòng: {roomId}</span>
+            <span>·</span>
+            <a
+              href={`/upload?room=${encodeURIComponent(roomId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sky-400 hover:underline"
+            >
+              Trang Học sinh nộp bài →
+            </a>
+          </div>
+        </footer>
+      )}
+
+      {/* Modal Mã QR & Passcode dành riêng cho Giáo viên */}
+      <TeacherRemoteModal
+        isOpen={isTeacherModalOpen}
+        onClose={() => setIsTeacherModalOpen(false)}
+        roomId={roomId}
+        passcode={passcode}
+        onChangePasscode={handleChangePasscode}
+      />
 
       {/* Thông báo nhanh (Toast) */}
       {statusToast && (

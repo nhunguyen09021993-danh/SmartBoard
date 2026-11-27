@@ -54,10 +54,24 @@ export interface AnnotationStroke {
   points: Point[];
 }
 
-interface LaserTrailPoint {
+export interface LaserTrailPoint {
   x: number;
   y: number;
   timestamp: number;
+}
+
+export interface SharedBoardItemState {
+  strokes: AnnotationStroke[];
+  rotation: number;
+  filterMode: FilterMode;
+  overlayMode: OverlayMode;
+  oxyOrigin: Point;
+  viewRatio?: {
+    zoomFactor: number; // Tỉ lệ phóng so với mức fitToScreen chuẩn (1 = Vừa khung)
+    panNormX: number;   // Độ lệch tâm X chuẩn hóa theo pageWidth
+    panNormY: number;   // Độ lệch tâm Y chuẩn hóa theo pageHeight
+  };
+  laserPoints?: LaserTrailPoint[];
 }
 
 interface InteractiveBoardProps {
@@ -66,6 +80,8 @@ interface InteractiveBoardProps {
   boardTitle?: string;
   onOpenQR?: () => void;
   onLoadSample?: (type: 'math' | 'science') => void;
+  sharedState?: SharedBoardItemState;
+  onSyncState?: (boardKey: string, nextState: SharedBoardItemState) => void;
 }
 
 const COLORS = [
@@ -88,13 +104,13 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   boardTitle,
   onOpenQR,
   onLoadSample,
+  sharedState,
+  onSyncState,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Image element đã tải
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
-  // Cache các bản ảnh đã qua bộ lọc (Original, Magic Color, B&W)
   const filteredCanvasCacheRef = useRef<{
     original: HTMLCanvasElement | null;
     magic: HTMLCanvasElement | null;
@@ -104,8 +120,8 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   // Trạng thái biến đổi khung nhìn (Zoom, Pan, Xoay)
   const [scale, setScale] = useState<number>(1);
   const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
-  const [rotation, setRotation] = useState<number>(0); // 0, 90, 180, 270
-  const [filterMode, setFilterMode] = useState<FilterMode>('magic'); // Mặc định Magic Color
+  const [rotation, setRotation] = useState<number>(0);
+  const [filterMode, setFilterMode] = useState<FilterMode>('magic');
 
   // Bộ công cụ bảng thông minh
   const [activeTool, setActiveTool] = useState<ToolType>('pen');
@@ -113,7 +129,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const [strokeSize, setStrokeSize] = useState<number>(6);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
 
-  // Gốc tọa độ Oxy có thể kéo di chuyển đè lên hình vẽ của học sinh (tọa độ trên không gian bài làm)
+  // Gốc tọa độ Oxy
   const [oxyOrigin, setOxyOrigin] = useState<Point>({ x: 640, y: 450 });
   const [isDraggingOxy, setIsDraggingOxy] = useState<boolean>(false);
 
@@ -125,37 +141,142 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const currentStrokes = strokesMap[currentBoardId] || [];
   const currentRedo = redoMap[currentBoardId] || [];
 
-  // Trạng thái đang thao tác chuột/cảm ứng
   const [isPointerDown, setIsPointerDown] = useState<boolean>(false);
   const [panStart, setPanStart] = useState<Point>({ x: 0, y: 0 });
   const [draftStroke, setDraftStroke] = useState<AnnotationStroke | null>(null);
   const laserPointsRef = useRef<LaserTrailPoint[]>([]);
   const animFrameRef = useRef<number | null>(null);
+  const lastLaserSyncRef = useRef<number>(0);
 
-  // Kích thước trang chuẩn (dùng cho Whiteboard hoặc ảnh bài làm)
   const pageWidth = isWhiteboard ? 1400 : loadedImage?.naturalWidth || 1280;
   const pageHeight = isWhiteboard ? 960 : loadedImage?.naturalHeight || 900;
+
+  // Tính mức scale chuẩn khi vừa màn hình (baseFitScale) của thiết bị hiện tại
+  const getBaseFitScale = useCallback(
+    (customW?: number, customH?: number, customRot?: number): number => {
+      const container = containerRef.current;
+      if (!container) return 1;
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      if (cw === 0 || ch === 0) return 1;
+
+      const rot = customRot !== undefined ? customRot : rotation;
+      const isSideways = rot % 180 !== 0;
+      const rawW = customW || pageWidth;
+      const rawH = customH || pageHeight;
+
+      const effectiveW = isSideways ? rawH : rawW;
+      const effectiveH = isSideways ? rawW : rawH;
+
+      const padding = 32;
+      const scaleX = (cw - padding) / effectiveW;
+      const scaleY = (ch - padding) / effectiveH;
+      return Math.max(0.15, Math.min(scaleX, scaleY, 1.8));
+    },
+    [pageWidth, pageHeight, rotation]
+  );
+
+  // Phát tín hiệu đồng bộ sang thiết bị kia (Máy tính <-> Điện thoại Giáo viên)
+  const emitSync = useCallback(
+    (overrides?: Partial<SharedBoardItemState>, customScale?: number, customOffset?: Point) => {
+      if (!onSyncState || currentBoardId === 'empty') return;
+      const container = containerRef.current;
+      const cw = container?.clientWidth || 1000;
+      const ch = container?.clientHeight || 700;
+
+      const targetRot = overrides?.rotation !== undefined ? overrides.rotation : rotation;
+      const baseScale = getBaseFitScale(pageWidth, pageHeight, targetRot);
+      const activeScale = customScale !== undefined ? customScale : scale;
+      const activeOffset = customOffset !== undefined ? customOffset : offset;
+
+      const zoomFactor = Number((activeScale / Math.max(0.05, baseScale)).toFixed(3));
+      const panNormX = Number(((activeOffset.x - cw / 2) / (pageWidth * activeScale)).toFixed(4));
+      const panNormY = Number(((activeOffset.y - ch / 2) / (pageHeight * activeScale)).toFixed(4));
+
+      const nextState: SharedBoardItemState = {
+        strokes: overrides?.strokes !== undefined ? overrides.strokes : currentStrokes,
+        rotation: targetRot,
+        filterMode: overrides?.filterMode !== undefined ? overrides.filterMode : filterMode,
+        overlayMode: overrides?.overlayMode !== undefined ? overrides.overlayMode : overlayMode,
+        oxyOrigin: overrides?.oxyOrigin !== undefined ? overrides.oxyOrigin : oxyOrigin,
+        viewRatio: overrides?.viewRatio || {
+          zoomFactor,
+          panNormX,
+          panNormY,
+        },
+        laserPoints:
+          overrides?.laserPoints !== undefined
+            ? overrides.laserPoints
+            : laserPointsRef.current.slice(-20),
+      };
+
+      onSyncState(currentBoardId, nextState);
+    },
+    [
+      onSyncState,
+      currentBoardId,
+      rotation,
+      getBaseFitScale,
+      pageWidth,
+      pageHeight,
+      scale,
+      offset,
+      currentStrokes,
+      filterMode,
+      overlayMode,
+      oxyOrigin,
+    ]
+  );
+
+  // Nhận dữ liệu đồng bộ thời gian thực từ thiết bị kia (khi giáo viên thao tác trên điện thoại)
+  useEffect(() => {
+    if (!sharedState || isPointerDown || currentBoardId === 'empty') return;
+
+    setStrokesMap((prev) => ({
+      ...prev,
+      [currentBoardId]: sharedState.strokes || [],
+    }));
+    setRotation(sharedState.rotation || 0);
+    setFilterMode(sharedState.filterMode || 'magic');
+    setOverlayMode(sharedState.overlayMode || 'none');
+    if (sharedState.oxyOrigin) {
+      setOxyOrigin(sharedState.oxyOrigin);
+    }
+    if (sharedState.laserPoints && sharedState.laserPoints.length > 0) {
+      laserPointsRef.current = sharedState.laserPoints;
+    }
+
+    if (sharedState.viewRatio && containerRef.current) {
+      const cw = containerRef.current.clientWidth;
+      const ch = containerRef.current.clientHeight;
+      if (cw > 0 && ch > 0) {
+        const baseScale = getBaseFitScale(pageWidth, pageHeight, sharedState.rotation || 0);
+        const targetScale = Math.max(0.2, Math.min(4.5, baseScale * sharedState.viewRatio.zoomFactor));
+        const targetOffsetX = cw / 2 + sharedState.viewRatio.panNormX * pageWidth * targetScale;
+        const targetOffsetY = ch / 2 + sharedState.viewRatio.panNormY * pageHeight * targetScale;
+        setScale(targetScale);
+        setOffset({ x: targetOffsetX, y: targetOffsetY });
+      }
+    }
+  }, [sharedState, currentBoardId, getBaseFitScale, pageWidth, pageHeight]);
 
   // Khởi tạo bộ lọc xử lý hình ảnh giữ màu sắc (Magic Color & High-Contrast B&W)
   const buildFilteredCanvases = useCallback((img: HTMLImageElement) => {
     const w = img.naturalWidth;
     const h = img.naturalHeight;
 
-    // 1. Original
     const origCanvas = document.createElement('canvas');
     origCanvas.width = w;
     origCanvas.height = h;
     const origCtx = origCanvas.getContext('2d')!;
     origCtx.drawImage(img, 0, 0);
 
-    // 2. Magic Color (Tài liệu giữ màu — khử bóng mờ, làm nền giấy trắng sáng, giữ nguyên màu mực & vật thể)
     const magicCanvas = document.createElement('canvas');
     magicCanvas.width = w;
     magicCanvas.height = h;
     const magicCtx = magicCanvas.getContext('2d')!;
     magicCtx.drawImage(img, 0, 0);
 
-    // 3. B&W (Trắng đen tương phản cao cho bài viết bút chì mờ)
     const bwCanvas = document.createElement('canvas');
     bwCanvas.width = w;
     bwCanvas.height = h;
@@ -183,8 +304,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
         const chroma = maxC - minC;
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
 
-        // --- Xử lý Magic Color ---
-        // Nếu điểm ảnh là nền giấy xám/vàng nhạt (độ bão hòa màu thấp và độ sáng khá cao) -> đẩy lên trắng sáng
         if (chroma < 32 && luma > 148) {
           const boost = Math.min(255, luma * 1.28 + 24);
           const blend = Math.min(1, (luma - 148) / 65);
@@ -193,7 +312,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           mDst[i + 2] = Math.min(255, b * (1 - blend) + boost * blend);
           mDst[i + 3] = a;
         } else {
-          // Giữ nguyên và làm tươi sắc độ của mực xanh/đỏ, bút dạ quang và màu tô vật thể
           const contrastFactor = 1.18;
           mDst[i] = Math.max(0, Math.min(255, (r - 128) * contrastFactor + 132));
           mDst[i + 1] = Math.max(0, Math.min(255, (g - 128) * contrastFactor + 132));
@@ -201,8 +319,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           mDst[i + 3] = a;
         }
 
-        // --- Xử lý B&W tương phản cao ---
-        // Làm đậm nét bút chì mờ và làm trắng nền giấy
         let gray = (luma - 140) * 1.85 + 140;
         if (gray > 210) gray = 255;
         if (gray < 45) gray = gray * 0.6;
@@ -216,7 +332,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       magicCtx.putImageData(magicData, 0, 0);
       bwCtx.putImageData(bwData, 0, 0);
     } catch {
-      // Dự phòng bằng CSS filter trên context nếu ảnh bị giới hạn CORS
       magicCtx.filter = 'brightness(1.14) contrast(1.26) saturate(1.18)';
       magicCtx.drawImage(img, 0, 0);
       bwCtx.filter = 'grayscale(1) contrast(1.75) brightness(1.12)';
@@ -232,7 +347,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
 
   // Căn chỉnh bài làm vừa khít khung nhìn (Reset View 1 chạm)
   const fitToScreen = useCallback(
-    (customImgWidth?: number, customImgHeight?: number, customRot?: number) => {
+    (
+      customImgWidth?: number,
+      customImgHeight?: number,
+      customRot?: number,
+      shouldBroadcast: boolean = false
+    ) => {
       const container = containerRef.current;
       if (!container) return;
 
@@ -241,35 +361,54 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       if (cw === 0 || ch === 0) return;
 
       const rot = customRot !== undefined ? customRot : rotation;
-      const isSideways = rot % 180 !== 0;
-
-      const rawW = customImgWidth || pageWidth;
-      const rawH = customImgHeight || pageHeight;
-
-      const effectiveW = isSideways ? rawH : rawW;
-      const effectiveH = isSideways ? rawW : rawH;
-
-      const padding = 48;
-      const scaleX = (cw - padding) / effectiveW;
-      const scaleY = (ch - padding) / effectiveH;
-      const nextScale = Math.max(0.2, Math.min(scaleX, scaleY, 1.5));
+      const nextScale = getBaseFitScale(customImgWidth, customImgHeight, rot);
+      const nextOffset = { x: cw / 2, y: ch / 2 };
 
       setScale(nextScale);
-      setOffset({
-        x: cw / 2,
-        y: ch / 2,
-      });
+      setOffset(nextOffset);
+
+      if (shouldBroadcast) {
+        emitSync(
+          {
+            rotation: rot,
+            viewRatio: { zoomFactor: 1, panNormX: 0, panNormY: 0 },
+          },
+          nextScale,
+          nextOffset
+        );
+      }
     },
-    [pageWidth, pageHeight, rotation]
+    [rotation, getBaseFitScale, emitSync]
   );
+
+  // Tự động căn lại vừa khung khi bật/tắt chế độ "Chiếu màn hình" làm thay đổi kích thước vùng nhìn
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      if (sharedState?.viewRatio) {
+        const cw = container.clientWidth;
+        const ch = container.clientHeight;
+        const baseScale = getBaseFitScale(pageWidth, pageHeight, rotation);
+        const targetScale = Math.max(0.2, Math.min(4.5, baseScale * sharedState.viewRatio.zoomFactor));
+        setScale(targetScale);
+        setOffset({
+          x: cw / 2 + sharedState.viewRatio.panNormX * pageWidth * targetScale,
+          y: ch / 2 + sharedState.viewRatio.panNormY * pageHeight * targetScale,
+        });
+      }
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [getBaseFitScale, pageWidth, pageHeight, rotation, sharedState?.viewRatio]);
 
   // Tải ảnh khi giáo viên chọn bài nộp mới
   useEffect(() => {
     if (isWhiteboard) {
       setLoadedImage(null);
-      setRotation(0);
-      setOxyOrigin({ x: 700, y: 480 });
-      setTimeout(() => fitToScreen(1400, 960, 0), 30);
+      setRotation(sharedState?.rotation || 0);
+      setOxyOrigin(sharedState?.oxyOrigin || { x: 700, y: 480 });
+      setTimeout(() => fitToScreen(1400, 960, sharedState?.rotation || 0, false), 30);
       return;
     }
 
@@ -283,17 +422,34 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     img.onload = () => {
       buildFilteredCanvases(img);
       setLoadedImage(img);
-      setRotation(0);
-      setOxyOrigin({
-        x: Math.round(img.naturalWidth / 2),
-        y: Math.round(img.naturalHeight / 2),
-      });
-      setTimeout(() => fitToScreen(img.naturalWidth, img.naturalHeight, 0), 30);
+      const initRot = sharedState?.rotation || 0;
+      setRotation(initRot);
+      setOxyOrigin(
+        sharedState?.oxyOrigin || {
+          x: Math.round(img.naturalWidth / 2),
+          y: Math.round(img.naturalHeight / 2),
+        }
+      );
+      setTimeout(() => {
+        if (sharedState?.viewRatio && containerRef.current) {
+          const cw = containerRef.current.clientWidth;
+          const ch = containerRef.current.clientHeight;
+          const baseScale = getBaseFitScale(img.naturalWidth, img.naturalHeight, initRot);
+          const targetScale = baseScale * sharedState.viewRatio.zoomFactor;
+          setScale(targetScale);
+          setOffset({
+            x: cw / 2 + sharedState.viewRatio.panNormX * img.naturalWidth * targetScale,
+            y: ch / 2 + sharedState.viewRatio.panNormY * img.naturalHeight * targetScale,
+          });
+        } else {
+          fitToScreen(img.naturalWidth, img.naturalHeight, initRot, false);
+        }
+      }, 30);
     };
     img.src = submission.imageUrl;
   }, [submission?.id, submission?.imageUrl, isWhiteboard, buildFilteredCanvases]);
 
-  // Chuyển đổi tọa độ chuột trên màn hình sang tọa độ điểm trên trang bài làm
+  // Chuyển đổi tọa độ chuột/chạm sang tọa độ điểm trên trang bài làm
   const screenToPageCoords = useCallback(
     (clientX: number, clientY: number): Point => {
       const canvas = canvasRef.current;
@@ -302,11 +458,9 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       const sx = clientX - rect.left;
       const sy = clientY - rect.top;
 
-      // Đưa về tâm offset
       const dx = (sx - offset.x) / scale;
       const dy = (sy - offset.y) / scale;
 
-      // Xoay ngược góc rotation
       const rad = (-rotation * Math.PI) / 180;
       const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
       const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
@@ -319,7 +473,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     [offset, scale, rotation, pageWidth, pageHeight]
   );
 
-  // Vẽ một nét bút hoặc hình học lên context
   const drawSingleStroke = (ctx: CanvasRenderingContext2D, stroke: AnnotationStroke) => {
     if (stroke.points.length === 0) return;
 
@@ -388,12 +541,11 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     ctx.restore();
   };
 
-  // Vẽ lớp phủ Lưới ô vuông hoặc Hệ trục tọa độ Oxy
   const drawOverlay = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
     if (overlayMode === 'none') return;
 
     ctx.save();
-    const step = 50; // Mỗi ô 50px
+    const step = 50;
 
     if (overlayMode === 'grid' || overlayMode === 'oxy') {
       ctx.strokeStyle =
@@ -425,13 +577,11 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       ctx.fillStyle = '#0284C7';
       ctx.lineWidth = 2.5;
 
-      // Trục hoành Ox
       ctx.beginPath();
       ctx.moveTo(0, oy);
       ctx.lineTo(w, oy);
       ctx.stroke();
 
-      // Mũi tên Ox
       ctx.beginPath();
       ctx.moveTo(w - 4, oy);
       ctx.lineTo(w - 18, oy - 7);
@@ -439,13 +589,11 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       ctx.closePath();
       ctx.fill();
 
-      // Trục tung Oy
       ctx.beginPath();
       ctx.moveTo(ox, h);
       ctx.lineTo(ox, 0);
       ctx.stroke();
 
-      // Mũi tên Oy
       ctx.beginPath();
       ctx.moveTo(ox, 4);
       ctx.lineTo(ox - 7, 18);
@@ -453,7 +601,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       ctx.closePath();
       ctx.fill();
 
-      // Chia vạch số trên trục tọa độ
       ctx.font = 'bold 14px "IBM Plex Mono", monospace';
       for (let i = -25; i <= 25; i++) {
         if (i === 0) continue;
@@ -475,13 +622,11 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
         }
       }
 
-      // Nhãn O, x, y và nút tâm kéo di chuyển gốc tọa độ
       ctx.font = 'bold 20px "IBM Plex Mono", monospace';
       ctx.fillText('x', w - 26, oy - 14);
       ctx.fillText('y', ox + 14, 24);
       ctx.fillText('O', ox - 24, oy + 24);
 
-      // Vòng tròn tâm gốc tọa độ để giáo viên nhận biết có thể kéo thả
       ctx.beginPath();
       ctx.arc(ox, oy, 9, 0, Math.PI * 2);
       ctx.fillStyle = '#38BDF8';
@@ -494,7 +639,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     ctx.restore();
   };
 
-  // Vòng lặp kết xuất 60fps cho Bảng tương tác & Con trỏ Laser
   useEffect(() => {
     let isMounted = true;
 
@@ -519,7 +663,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             ctx.rotate((rotation * Math.PI) / 180);
             ctx.translate(-pageWidth / 2, -pageHeight / 2);
 
-            // 1. Vẽ nền bảng trắng hoặc ảnh bài làm đã qua bộ lọc
             if (isWhiteboard) {
               ctx.fillStyle = '#FFFFFF';
               ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
@@ -538,20 +681,16 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
               ctx.shadowBlur = 0;
             }
 
-            // 2. Vẽ lớp phủ Lưới ô vuông / Hệ trục tọa độ Oxy
             drawOverlay(ctx, pageWidth, pageHeight);
 
-            // 3. Vẽ toàn bộ các nét bút đã lưu
             for (const stroke of currentStrokes) {
               drawSingleStroke(ctx, stroke);
             }
 
-            // 4. Vẽ nét đang kéo
             if (draftStroke) {
               drawSingleStroke(ctx, draftStroke);
             }
 
-            // 5. Vẽ con trỏ Laser (tự mờ dần và biến mất sau 2 giây)
             const now = Date.now();
             laserPointsRef.current = laserPointsRef.current.filter(
               (pt) => now - pt.timestamp < 2000
@@ -609,7 +748,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     draftStroke,
   ]);
 
-  // Xử lý xóa nét khi dùng Tẩy (Eraser)
   const eraseStrokeAtPoint = (pt: Point) => {
     const threshold = 18;
     const remaining = currentStrokes.filter((stroke) => {
@@ -623,6 +761,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
         ...prev,
         [currentBoardId]: remaining,
       }));
+      emitSync({ strokes: remaining });
     }
   };
 
@@ -631,10 +770,9 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = screenToPageCoords(e.clientX, e.clientY);
 
-    // Kiểm tra xem giáo viên có đang kéo tâm gốc tọa độ Oxy không
     if (
       overlayMode === 'oxy' &&
-      Math.hypot(pt.x - oxyOrigin.x, pt.y - oxyOrigin.y) < 26 / Math.max(0.5, scale)
+      Math.hypot(pt.x - oxyOrigin.x, pt.y - oxyOrigin.y) < 28 / Math.max(0.4, scale)
     ) {
       setIsDraggingOxy(true);
       setIsPointerDown(true);
@@ -649,7 +787,11 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     }
 
     if (activeTool === 'laser') {
-      laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: Date.now() });
+      laserPointsRef.current.push({
+        x: Math.round(pt.x),
+        y: Math.round(pt.y),
+        timestamp: Date.now(),
+      });
       return;
     }
 
@@ -665,7 +807,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       color: isHighlighter ? '#EAB308' : strokeColor,
       size: isHighlighter ? strokeSize * 3.5 : strokeSize,
       opacity: isHighlighter ? 0.4 : 1,
-      points: [pt],
+      points: [{ x: Math.round(pt.x), y: Math.round(pt.y) }],
     };
     setDraftStroke(newStroke);
   };
@@ -675,15 +817,25 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     const pt = screenToPageCoords(e.clientX, e.clientY);
 
     if (isDraggingOxy && isPointerDown) {
-      setOxyOrigin({
-        x: Math.max(20, Math.min(pageWidth - 20, pt.x)),
-        y: Math.max(20, Math.min(pageHeight - 20, pt.y)),
-      });
+      const nextOrigin = {
+        x: Math.round(Math.max(20, Math.min(pageWidth - 20, pt.x))),
+        y: Math.round(Math.max(20, Math.min(pageHeight - 20, pt.y))),
+      };
+      setOxyOrigin(nextOrigin);
       return;
     }
 
     if (activeTool === 'laser' && isPointerDown) {
-      laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: Date.now() });
+      laserPointsRef.current.push({
+        x: Math.round(pt.x),
+        y: Math.round(pt.y),
+        timestamp: Date.now(),
+      });
+      const now = Date.now();
+      if (now - lastLaserSyncRef.current > 180) {
+        lastLaserSyncRef.current = now;
+        emitSync({ laserPoints: laserPointsRef.current.slice(-18) });
+      }
       return;
     }
 
@@ -703,38 +855,49 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     }
 
     if (draftStroke) {
+      const roundedPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
       if (draftStroke.tool === 'pen' || draftStroke.tool === 'highlighter') {
         setDraftStroke({
           ...draftStroke,
-          points: [...draftStroke.points, pt],
+          points: [...draftStroke.points, roundedPt],
         });
       } else {
         setDraftStroke({
           ...draftStroke,
-          points: [draftStroke.points[0], pt],
+          points: [draftStroke.points[0], roundedPt],
         });
       }
     }
   };
 
   const handlePointerUp = () => {
+    const wasDraggingOxy = isDraggingOxy;
+    const wasPanning = isPointerDown && activeTool === 'pan';
+
     setIsPointerDown(false);
     setIsDraggingOxy(false);
 
+    if (wasDraggingOxy) {
+      emitSync({ oxyOrigin });
+    } else if (wasPanning) {
+      emitSync();
+    }
+
     if (draftStroke) {
+      const nextStrokes = [...currentStrokes, draftStroke];
       setStrokesMap((prev) => ({
         ...prev,
-        [currentBoardId]: [...(prev[currentBoardId] || []), draftStroke],
+        [currentBoardId]: nextStrokes,
       }));
       setRedoMap((prev) => ({
         ...prev,
         [currentBoardId]: [],
       }));
       setDraftStroke(null);
+      emitSync({ strokes: nextStrokes });
     }
   };
 
-  // Cuộn chuột để thu phóng mượt mà quanh tâm con trỏ
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     if (!isWhiteboard && !loadedImage) return;
     e.preventDefault();
@@ -745,37 +908,50 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
 
-    setOffset({
+    const nextOffset = {
       x: mouseX - ((mouseX - offset.x) / scale) * nextScale,
       y: mouseY - ((mouseY - offset.y) / scale) * nextScale,
-    });
+    };
+
+    setOffset(nextOffset);
     setScale(nextScale);
+    emitSync(undefined, nextScale, nextOffset);
+  };
+
+  const handleZoomStep = (factor: number) => {
+    const nextScale = Math.max(0.25, Math.min(4.5, scale * factor));
+    setScale(nextScale);
+    emitSync(undefined, nextScale, offset);
   };
 
   const handleUndo = () => {
     if (currentStrokes.length === 0) return;
     const last = currentStrokes[currentStrokes.length - 1];
+    const nextStrokes = currentStrokes.slice(0, -1);
     setStrokesMap((prev) => ({
       ...prev,
-      [currentBoardId]: currentStrokes.slice(0, -1),
+      [currentBoardId]: nextStrokes,
     }));
     setRedoMap((prev) => ({
       ...prev,
       [currentBoardId]: [...currentRedo, last],
     }));
+    emitSync({ strokes: nextStrokes });
   };
 
   const handleRedo = () => {
     if (currentRedo.length === 0) return;
     const next = currentRedo[currentRedo.length - 1];
+    const nextStrokes = [...currentStrokes, next];
     setRedoMap((prev) => ({
       ...prev,
       [currentBoardId]: currentRedo.slice(0, -1),
     }));
     setStrokesMap((prev) => ({
       ...prev,
-      [currentBoardId]: [...currentStrokes, next],
+      [currentBoardId]: nextStrokes,
     }));
+    emitSync({ strokes: nextStrokes });
   };
 
   const handleClearStrokes = () => {
@@ -788,15 +964,26 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       ...prev,
       [currentBoardId]: [],
     }));
+    emitSync({ strokes: [] });
   };
 
   const handleRotate = (delta: number) => {
     const nextRot = (rotation + delta + 360) % 360;
     setRotation(nextRot);
-    fitToScreen(pageWidth, pageHeight, nextRot);
+    fitToScreen(pageWidth, pageHeight, nextRot, true);
   };
 
-  // Xuất bài đã chữa ra file .png sắc nét (gộp xoay + bộ lọc màu + lớp phủ + nét bút giáo viên)
+  const handleSelectFilter = (mode: FilterMode) => {
+    setFilterMode(mode);
+    emitSync({ filterMode: mode });
+  };
+
+  const handleToggleOverlay = (target: OverlayMode) => {
+    const nextMode = overlayMode === target ? 'none' : target;
+    setOverlayMode(nextMode);
+    emitSync({ overlayMode: nextMode });
+  };
+
   const handleExportAnnotatedPNG = () => {
     if (!isWhiteboard && !loadedImage) return;
 
@@ -838,7 +1025,9 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     const cleanGroupName = isWhiteboard
       ? 'Bang-Trang-Giao-Vien'
       : (submission?.groupName || 'Bai-Lam').replace(/\s+/g, '-');
-    link.download = `Da-Chua_${cleanGroupName}_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '-')}.png`;
+    link.download = `Da-Chua_${cleanGroupName}_${new Date()
+      .toLocaleTimeString('vi-VN')
+      .replace(/:/g, '-')}.png`;
     link.href = dataUrl;
     link.click();
   };
@@ -847,7 +1036,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     <div className="flex flex-col h-full w-full bg-slate-950 overflow-hidden select-none">
       {/* Thanh công cụ Bảng tương tác phía trên */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
-        {/* Nhóm 1: Tên bài đang chiếu & Bộ lọc màu 1 chạm */}
         <div className="flex flex-wrap items-center gap-2">
           {boardTitle && (
             <div className="flex items-center gap-2 pr-2 border-r border-slate-800">
@@ -860,7 +1048,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           {!isWhiteboard && (
             <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
               <button
-                onClick={() => setFilterMode('original')}
+                onClick={() => handleSelectFilter('original')}
                 title="Ảnh gốc: Giữ nguyên 100% màu sắc vật thể, mẫu vật, hình vẽ"
                 className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   filterMode === 'original'
@@ -872,7 +1060,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
                 <span>Ảnh gốc</span>
               </button>
               <button
-                onClick={() => setFilterMode('magic')}
+                onClick={() => handleSelectFilter('magic')}
                 title="Tài liệu giữ màu (Mặc định): Khử bóng mờ, làm trắng giấy, giữ nguyên màu mực & vật thể"
                 className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   filterMode === 'magic'
@@ -884,7 +1072,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
                 <span>Giữ màu rõ nét</span>
               </button>
               <button
-                onClick={() => setFilterMode('bw')}
+                onClick={() => handleSelectFilter('bw')}
                 title="Trắng đen tương phản cao: Dành cho bài viết bút chì mờ"
                 className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   filterMode === 'bw'
@@ -898,7 +1086,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             </div>
           )}
 
-          {/* Xoay ảnh & Thu phóng */}
           <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
             {!isWhiteboard && (
               <>
@@ -919,7 +1106,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
               </>
             )}
             <button
-              onClick={() => setScale((s) => Math.max(0.25, s * 0.85))}
+              onClick={() => handleZoomStep(0.85)}
               title="Thu nhỏ (-)"
               className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
             >
@@ -929,14 +1116,14 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
               {Math.round(scale * 100)}%
             </span>
             <button
-              onClick={() => setScale((s) => Math.min(4.5, s * 1.15))}
+              onClick={() => handleZoomStep(1.15)}
               title="Phóng to (+)"
               className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
             <button
-              onClick={() => fitToScreen()}
+              onClick={() => fitToScreen(undefined, undefined, undefined, true)}
               title="Vừa màn hình (Reset View)"
               className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
             >
@@ -946,11 +1133,10 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           </div>
         </div>
 
-        {/* Nhóm 2: Lớp phủ toán học & Lưu ảnh đã chữa */}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
             <button
-              onClick={() => setOverlayMode((m) => (m === 'grid' ? 'none' : 'grid'))}
+              onClick={() => handleToggleOverlay('grid')}
               title="Bật/Tắt Lưới ô vuông"
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 overlayMode === 'grid'
@@ -962,7 +1148,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
               <span>Lưới ô</span>
             </button>
             <button
-              onClick={() => setOverlayMode((m) => (m === 'oxy' ? 'none' : 'oxy'))}
+              onClick={() => handleToggleOverlay('oxy')}
               title="Bật/Tắt Hệ trục tọa độ Oxy (có thể kéo tâm O đè lên bài học sinh)"
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 overlayMode === 'oxy'
@@ -1047,7 +1233,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           />
         )}
 
-        {/* Chỉ dẫn nhanh khi bật trục tọa độ Oxy */}
         {overlayMode === 'oxy' && (isWhiteboard || submission) && (
           <div className="pointer-events-none absolute top-3 left-3 rounded-xl bg-slate-900/90 border border-sky-500/40 px-3 py-1.5 text-xs text-sky-300 shadow-lg">
             Mẹo: Kéo chấm tròn xanh tại gốc <strong>O(0,0)</strong> để đặt trùng lên hình vẽ của học sinh
@@ -1056,13 +1241,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       </div>
 
       {/* Thanh công cụ vẽ và chú thích dưới đáy bảng */}
-      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 shrink-0">
-        {/* Các công cụ vẽ chính */}
+      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
           <button
             onClick={() => setActiveTool('pan')}
             title="Kéo di chuyển bảng (Pan)"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               activeTool === 'pan'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1075,7 +1259,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('pen')}
             title="Bút vẽ tự do (Pen) — Khoanh lỗi sai, viết lời phê"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               activeTool === 'pen'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1087,8 +1271,8 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
 
           <button
             onClick={() => setActiveTool('highlighter')}
-            title="Bút dạ quang (Highlighter) — Tô nổi bật ý chính (bán trong suốt)"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            title="Bút dạ quang (Highlighter) — Tô nổi bật ý chính"
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               activeTool === 'highlighter'
                 ? 'bg-amber-500 text-slate-950 font-bold'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1101,7 +1285,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('laser')}
             title="Con trỏ Laser — Tạo vệt sáng đỏ theo chuột và tự biến mất sau 2 giây"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               activeTool === 'laser'
                 ? 'bg-rose-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1111,11 +1295,10 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             <span>Laser</span>
           </button>
 
-          {/* Hình học cơ bản */}
           <button
             onClick={() => setActiveTool('line')}
             title="Vẽ đường thẳng"
-            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
               activeTool === 'line'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1127,7 +1310,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('arrow')}
             title="Vẽ mũi tên chỉ dẫn"
-            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
               activeTool === 'arrow'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1139,7 +1322,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('circle')}
             title="Vẽ hình tròn / Elip"
-            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
               activeTool === 'circle'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1151,7 +1334,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('rect')}
             title="Vẽ hình chữ nhật"
-            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
               activeTool === 'rect'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1163,7 +1346,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('eraser')}
             title="Tẩy nét vẽ (Eraser)"
-            className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               activeTool === 'eraser'
                 ? 'bg-rose-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1174,7 +1357,6 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           </button>
         </div>
 
-        {/* Chọn Màu mực */}
         <div className="flex items-center gap-1.5 rounded-2xl bg-slate-950 px-2.5 py-1.5 border border-slate-800">
           {COLORS.map((c) => (
             <button
@@ -1196,13 +1378,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           ))}
         </div>
 
-        {/* Chọn Kích thước nét (Mảnh, Vừa, Đậm) */}
         <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
           {SIZES.map((sz) => (
             <button
               key={sz.value}
               onClick={() => setStrokeSize(sz.value)}
-              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                 strokeSize === sz.value
                   ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
                   : 'text-slate-400 hover:text-white'
@@ -1213,13 +1394,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           ))}
         </div>
 
-        {/* Hoàn tác, Làm lại, Xóa toàn bộ nét vẽ */}
         <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
           <button
             onClick={handleUndo}
             disabled={currentStrokes.length === 0}
             title="Hoàn tác (Undo)"
-            className="rounded-xl p-2 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -1227,7 +1407,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             onClick={handleRedo}
             disabled={currentRedo.length === 0}
             title="Làm lại (Redo)"
-            className="rounded-xl p-2 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
           >
             <Redo2 className="w-4 h-4" />
           </button>
@@ -1235,7 +1415,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             onClick={handleClearStrokes}
             disabled={currentStrokes.length === 0}
             title="Xóa toàn bộ nét vẽ trên bài hiện tại"
-            className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 disabled:opacity-35 cursor-pointer"
+            className="flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 disabled:opacity-35 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
             <span>Xóa nét</span>
