@@ -117,8 +117,10 @@ export const TeacherView: React.FC = () => {
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
+  const syncTimeoutRef = useRef<number | null>(null);
 
-  // Hàm đẩy trạng thái phiên điều khiển lên Firestore (/roomSessions/{roomId})
+  // Hàm đẩy trạng thái phiên điều khiển lên Firestore (/roomSessions/{roomId}) — có gom nhóm (debounce 350ms) để tiết kiệm tối đa hạn mức gói Spark
   const pushRoomSessionToFirestore = useCallback(
     async (overrides?: {
       nextPasscode?: string;
@@ -126,41 +128,61 @@ export const TeacherView: React.FC = () => {
       nextPrimaryId?: string | null;
       nextSecondaryId?: string | null;
       nextBoardsMap?: Record<string, SharedBoardItemState>;
+      immediate?: boolean;
     }) => {
-      if (isRemoteMode && !isRemoteUnlocked) return;
+      if ((isRemoteMode && !isRemoteUnlocked) || isQuotaExceeded) return;
 
-      const activePass =
-        overrides?.nextPasscode ||
-        (isRemoteMode && remoteServerPasscode ? remoteServerPasscode : passcode);
-      const activeLayout = overrides?.nextLayoutMode || layoutMode;
-      const activePrimary =
-        overrides?.nextPrimaryId !== undefined ? overrides.nextPrimaryId : selectedPrimaryId;
-      const activeSecondary =
-        overrides?.nextSecondaryId !== undefined ? overrides.nextSecondaryId : selectedSecondaryId;
-      const activeBoards =
-        overrides?.nextBoardsMap !== undefined ? overrides.nextBoardsMap : sharedBoardsRef.current;
+      const executeWrite = async () => {
+        const activePass =
+          overrides?.nextPasscode ||
+          (isRemoteMode && remoteServerPasscode ? remoteServerPasscode : passcode);
+        const activeLayout = overrides?.nextLayoutMode || layoutMode;
+        const activePrimary =
+          overrides?.nextPrimaryId !== undefined ? overrides.nextPrimaryId : selectedPrimaryId;
+        const activeSecondary =
+          overrides?.nextSecondaryId !== undefined
+            ? overrides.nextSecondaryId
+            : selectedSecondaryId;
+        const activeBoards =
+          overrides?.nextBoardsMap !== undefined
+            ? overrides.nextBoardsMap
+            : sharedBoardsRef.current;
 
-      const sessionDocRef = doc(db, 'roomSessions', roomId);
-      const serializedBoards = JSON.stringify(activeBoards);
+        const sessionDocRef = doc(db, 'roomSessions', roomId);
+        const serializedBoards = JSON.stringify(activeBoards);
 
-      try {
-        await setDoc(sessionDocRef, {
-          roomId,
-          passcode: activePass,
-          layoutMode: activeLayout,
-          selectedPrimaryId: activePrimary || '',
-          selectedSecondaryId: activeSecondary || '',
-          boardStatesJson: serializedBoards.length <= 840000 ? serializedBoards : '{}',
-          updatedBy: clientIdRef.current,
-          updatedAtMs: Date.now(),
-        });
-      } catch (err) {
-        console.warn('Không thể đồng bộ trạng thái điều khiển phòng:', err);
+        try {
+          await setDoc(sessionDocRef, {
+            roomId,
+            passcode: activePass,
+            layoutMode: activeLayout,
+            selectedPrimaryId: activePrimary || '',
+            selectedSecondaryId: activeSecondary || '',
+            boardStatesJson: serializedBoards.length <= 840000 ? serializedBoards : '{}',
+            updatedBy: clientIdRef.current,
+            updatedAtMs: Date.now(),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('Quota') || msg.includes('resource-exhausted')) {
+            setIsQuotaExceeded(true);
+          }
+          console.warn('Không thể đồng bộ trạng thái điều khiển phòng:', err);
+        }
+      };
+
+      if (overrides?.immediate) {
+        if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
+        await executeWrite();
+      } else {
+        if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
+        syncTimeoutRef.current = window.setTimeout(executeWrite, 350);
       }
     },
     [
       isRemoteMode,
       isRemoteUnlocked,
+      isQuotaExceeded,
       remoteServerPasscode,
       passcode,
       layoutMode,
@@ -286,6 +308,14 @@ export const TeacherView: React.FC = () => {
         }
       },
       (error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('Quota') || msg.includes('resource-exhausted')) {
+          setIsQuotaExceeded(true);
+          setStatusToast(
+            'Đã hết hạn mức đọc miễn phí trong ngày của Firebase Spark. Đã chuyển sang chế độ Bảng cục bộ.'
+          );
+          return;
+        }
         handleFirestoreError(error, OperationType.LIST, `submissions?roomId=${roomId}`);
       }
     );
@@ -429,20 +459,50 @@ export const TeacherView: React.FC = () => {
     };
 
     try {
+      if (isQuotaExceeded) {
+        throw new Error('Quota limit exceeded');
+      }
       await addDoc(collection(db, 'submissions'), payload);
       setStatusToast('Đã thêm bài làm mẫu vào danh sách lớp học.');
       setTimeout(() => setStatusToast(null), 3000);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('Quota') || msg.includes('resource-exhausted')) {
+        setIsQuotaExceeded(true);
+        const localSub: SubmissionRecord = {
+          id: `local_${Date.now()}`,
+          roomId,
+          groupName: payload.groupName,
+          members: payload.members,
+          imageUrl: payload.imageUrl,
+          storagePath: '',
+          createdAtMs: Date.now(),
+        };
+        setSubmissions((prev) => [localSub, ...prev]);
+        setSelectedPrimaryId(localSub.id);
+        setStatusToast('Đã nạp bài làm mẫu trực tiếp lên Bảng tương tác (Chế độ cục bộ).');
+        setTimeout(() => setStatusToast(null), 3500);
+        return;
+      }
       handleFirestoreError(error, OperationType.CREATE, 'submissions');
     }
   };
 
-  // Màn hình xác thực Passcode khi truy cập chế độ Điều khiển từ xa của Giáo viên (?remote=1) mà chưa đúng Passcode
-  const handleVerifyRemotePasscode = (e: React.FormEvent) => {
+  // Màn hình xác thực Passcode khi truy cập chế độ Điều khiển từ xa của Giáo viên (?remote=1)
+  const handleVerifyRemotePasscode = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = enteredPasscodeInput.trim().toUpperCase();
-    if (remoteServerPasscode && cleaned === remoteServerPasscode) {
+    const cleaned = enteredPasscodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleaned.length < 4) {
+      setStatusToast('Passcode phải có từ 4 ký tự trở lên.');
+      setTimeout(() => setStatusToast(null), 3500);
+      return;
+    }
+
+    const expectedPass = (remoteServerPasscode || urlPass || passcode).trim().toUpperCase();
+    if (cleaned === expectedPass) {
+      setPasscode(cleaned);
       setIsRemoteUnlocked(true);
+      await pushRoomSessionToFirestore({ nextPasscode: cleaned });
     } else {
       setStatusToast('Passcode Giáo viên chưa chính xác. Vui lòng xem trên máy tính Giáo viên.');
       setTimeout(() => setStatusToast(null), 3500);

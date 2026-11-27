@@ -122,6 +122,14 @@ export interface SubmissionRecord {
  * Chạy ngầm mỗi khi màn hình Giáo viên (/) được mở để tiết kiệm 100% dung lượng gói Firebase Spark.
  */
 export async function cleanupExpiredSubmissions(): Promise<number> {
+  // Chỉ chạy truy vấn dọn dẹp tối đa 6 giờ / lần trên mỗi trình duyệt để tiết kiệm hạn mức đọc miễn phí hàng ngày
+  const lastCleanupKey = 'educam_last_auto_cleanup_ms';
+  const lastRun = Number(localStorage.getItem(lastCleanupKey) || '0');
+  if (Date.now() - lastRun < 6 * 60 * 60 * 1000) {
+    return 0;
+  }
+  localStorage.setItem(lastCleanupKey, String(Date.now()));
+
   const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
   const submissionsRef = collection(db, 'submissions');
   const expiredQuery = query(
