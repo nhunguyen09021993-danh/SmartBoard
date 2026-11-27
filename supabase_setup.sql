@@ -1,7 +1,7 @@
 -- ============================================================================
 -- HƯỚNG DẪN CÀI ĐẶT SUPABASE CHO EDUCAM & SMARTBOARD (CHẠY AN TOÀN NHIỀU LẦN)
 -- Copy toàn bộ đoạn mã SQL này dán vào mục "SQL Editor" trên Supabase Dashboard
--- rồi nhấn "Run". Đoạn mã đã có kiểm tra chống trùng lặp nên chạy lại thoải mái.
+-- rồi nhấn "Run". Đoạn mã đã bao gồm lệnh GRANT quyền cho role 'anon'.
 -- ============================================================================
 
 -- 1. Tạo bảng lưu trữ bài nộp học sinh (submissions)
@@ -32,7 +32,13 @@ create table if not exists public.room_sessions (
   updated_at_ms bigint not null
 );
 
--- 3. Bật Realtime cho 2 bảng (tự động bỏ qua nếu đã được bật trước đó)
+-- 3. CẤP QUYỀN TRUY CẬP BẢNG CHO ROLE 'anon' VÀ 'authenticated' (QUAN TRỌNG)
+grant usage on schema public to anon, authenticated;
+grant all privileges on table public.submissions to anon, authenticated;
+grant all privileges on table public.room_sessions to anon, authenticated;
+grant all privileges on all sequences in schema public to anon, authenticated;
+
+-- 4. Bật Realtime cho 2 bảng (tự động bỏ qua nếu đã được bật trước đó)
 do $$
 begin
   if not exists (
@@ -50,47 +56,47 @@ begin
   end if;
 end $$;
 
--- 4. Cấu hình Row Level Security (RLS) cho phép lớp học truy cập không cần đăng nhập
+-- 5. Cấu hình Row Level Security (RLS) cho phép lớp học truy cập không cần đăng nhập
 alter table public.submissions enable row level security;
 alter table public.room_sessions enable row level security;
 
 drop policy if exists "Cho phep doc bai nop" on public.submissions;
-create policy "Cho phep doc bai nop" on public.submissions for select using (true);
+create policy "Cho phep doc bai nop" on public.submissions for select to anon, authenticated using (true);
 
 drop policy if exists "Cho phep hoc sinh gui bai" on public.submissions;
-create policy "Cho phep hoc sinh gui bai" on public.submissions for insert with check (true);
+create policy "Cho phep hoc sinh gui bai" on public.submissions for insert to anon, authenticated with check (true);
 
 drop policy if exists "Cho phep giao vien xoa bai" on public.submissions;
-create policy "Cho phep giao vien xoa bai" on public.submissions for delete using (true);
+create policy "Cho phep giao vien xoa bai" on public.submissions for delete to anon, authenticated using (true);
 
 drop policy if exists "Cho phep doc phien phong hoc" on public.room_sessions;
-create policy "Cho phep doc phien phong hoc" on public.room_sessions for select using (true);
+create policy "Cho phep doc phien phong hoc" on public.room_sessions for select to anon, authenticated using (true);
 
 drop policy if exists "Cho phep tao phien phong hoc" on public.room_sessions;
-create policy "Cho phep tao phien phong hoc" on public.room_sessions for insert with check (true);
+create policy "Cho phep tao phien phong hoc" on public.room_sessions for insert to anon, authenticated with check (true);
 
 drop policy if exists "Cho phep cap nhat phien phong hoc" on public.room_sessions;
-create policy "Cho phep cap nhat phien phong hoc" on public.room_sessions for update using (true);
+create policy "Cho phep cap nhat phien phong hoc" on public.room_sessions for update to anon, authenticated using (true);
 
 drop policy if exists "Cho phep xoa phien phong hoc" on public.room_sessions;
-create policy "Cho phep xoa phien phong hoc" on public.room_sessions for delete using (true);
+create policy "Cho phep xoa phien phong hoc" on public.room_sessions for delete to anon, authenticated using (true);
 
--- 5. Tự động tạo Bucket lưu trữ ảnh "submissions" trên Supabase Storage (Public)
+-- 6. Tự động tạo Bucket lưu trữ ảnh "submissions" trên Supabase Storage (Public)
 insert into storage.buckets (id, name, public)
 values ('submissions', 'submissions', true)
 on conflict (id) do nothing;
 
 drop policy if exists "Cho phep xem anh bai lam" on storage.objects;
 create policy "Cho phep xem anh bai lam"
-on storage.objects for select
+on storage.objects for select to anon, authenticated
 using ( bucket_id = 'submissions' );
 
 drop policy if exists "Cho phep hoc sinh tai anh len" on storage.objects;
 create policy "Cho phep hoc sinh tai anh len"
-on storage.objects for insert
+on storage.objects for insert to anon, authenticated
 with check ( bucket_id = 'submissions' );
 
 drop policy if exists "Cho phep xoa anh sau 24h" on storage.objects;
 create policy "Cho phep xoa anh sau 24h"
-on storage.objects for delete
+on storage.objects for delete to anon, authenticated
 using ( bucket_id = 'submissions' );

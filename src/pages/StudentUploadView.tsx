@@ -180,9 +180,12 @@ export const StudentUploadView: React.FC = () => {
         return;
       } catch (err) {
         setIsUploading(false);
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
         setErrorMsg(
-          `Không thể lưu bài nộp lên Supabase (${msg}). Hãy kiểm tra bạn đã chạy file supabase_setup.sql trong SQL Editor chưa.`
+          `Không thể lưu bài nộp lên Supabase (${msg}). Hãy chạy lệnh GRANT quyền bảng trong SQL Editor.`
         );
         return;
       }
