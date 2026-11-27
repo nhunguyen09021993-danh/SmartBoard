@@ -1,7 +1,7 @@
 -- ============================================================================
--- HƯỚNG DẪN CÀI ĐẶT SUPABASE CHO EDUCAM & SMARTBOARD (CHỈ CẦN CHẠY 1 LẦN)
+-- HƯỚNG DẪN CÀI ĐẶT SUPABASE CHO EDUCAM & SMARTBOARD (CHẠY AN TOÀN NHIỀU LẦN)
 -- Copy toàn bộ đoạn mã SQL này dán vào mục "SQL Editor" trên Supabase Dashboard
--- rồi nhấn "Run" để tự động tạo Bảng, Kho lưu trữ ảnh (Storage) và Phân quyền.
+-- rồi nhấn "Run". Đoạn mã đã có kiểm tra chống trùng lặp nên chạy lại thoải mái.
 -- ============================================================================
 
 -- 1. Tạo bảng lưu trữ bài nộp học sinh (submissions)
@@ -32,21 +32,47 @@ create table if not exists public.room_sessions (
   updated_at_ms bigint not null
 );
 
--- 3. Bật Realtime cho 2 bảng
-alter publication supabase_realtime add table public.submissions;
-alter publication supabase_realtime add table public.room_sessions;
+-- 3. Bật Realtime cho 2 bảng (tự động bỏ qua nếu đã được bật trước đó)
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'submissions'
+  ) then
+    alter publication supabase_realtime add table public.submissions;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'room_sessions'
+  ) then
+    alter publication supabase_realtime add table public.room_sessions;
+  end if;
+end $$;
 
 -- 4. Cấu hình Row Level Security (RLS) cho phép lớp học truy cập không cần đăng nhập
 alter table public.submissions enable row level security;
 alter table public.room_sessions enable row level security;
 
+drop policy if exists "Cho phep doc bai nop" on public.submissions;
 create policy "Cho phep doc bai nop" on public.submissions for select using (true);
+
+drop policy if exists "Cho phep hoc sinh gui bai" on public.submissions;
 create policy "Cho phep hoc sinh gui bai" on public.submissions for insert with check (true);
+
+drop policy if exists "Cho phep giao vien xoa bai" on public.submissions;
 create policy "Cho phep giao vien xoa bai" on public.submissions for delete using (true);
 
+drop policy if exists "Cho phep doc phien phong hoc" on public.room_sessions;
 create policy "Cho phep doc phien phong hoc" on public.room_sessions for select using (true);
+
+drop policy if exists "Cho phep tao phien phong hoc" on public.room_sessions;
 create policy "Cho phep tao phien phong hoc" on public.room_sessions for insert with check (true);
+
+drop policy if exists "Cho phep cap nhat phien phong hoc" on public.room_sessions;
 create policy "Cho phep cap nhat phien phong hoc" on public.room_sessions for update using (true);
+
+drop policy if exists "Cho phep xoa phien phong hoc" on public.room_sessions;
 create policy "Cho phep xoa phien phong hoc" on public.room_sessions for delete using (true);
 
 -- 5. Tự động tạo Bucket lưu trữ ảnh "submissions" trên Supabase Storage (Public)
@@ -54,14 +80,17 @@ insert into storage.buckets (id, name, public)
 values ('submissions', 'submissions', true)
 on conflict (id) do nothing;
 
+drop policy if exists "Cho phep xem anh bai lam" on storage.objects;
 create policy "Cho phep xem anh bai lam"
 on storage.objects for select
 using ( bucket_id = 'submissions' );
 
+drop policy if exists "Cho phep hoc sinh tai anh len" on storage.objects;
 create policy "Cho phep hoc sinh tai anh len"
 on storage.objects for insert
 with check ( bucket_id = 'submissions' );
 
+drop policy if exists "Cho phep xoa anh sau 24h" on storage.objects;
 create policy "Cho phep xoa anh sau 24h"
 on storage.objects for delete
 using ( bucket_id = 'submissions' );
