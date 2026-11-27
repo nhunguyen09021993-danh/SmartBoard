@@ -37,6 +37,7 @@ import {
   storage,
   SubmissionRecord,
   cleanupExpiredSubmissions,
+  scheduleDailyMidnightCleanup,
   clearRoomSubmissions,
   handleFirestoreError,
   OperationType,
@@ -192,14 +193,21 @@ export const TeacherView: React.FC = () => {
     ]
   );
 
-  // 1. Chạy ngầm dọn dẹp bài nộp cũ quá 24 giờ
+  // 1. Tự động dọn dẹp bài nộp đủ 24 giờ: chỉ chạy 1 lần mỗi ngày sau mốc 00:00 để tiết kiệm tối đa lượt đọc
   useEffect(() => {
-    cleanupExpiredSubmissions().then((deletedCount) => {
+    const notifyCleaned = (deletedCount: number) => {
       if (deletedCount > 0) {
-        setStatusToast(`Đã tự động dọn dẹp ${deletedCount} bài nộp cũ quá 24 giờ.`);
+        setStatusToast(`Đã tự động dọn dẹp ${deletedCount} bài nộp đủ 24 giờ (lịch 00:00 hàng ngày).`);
         setTimeout(() => setStatusToast(null), 4000);
       }
-    });
+    };
+
+    // Kiểm tra nếu sang ngày mới (sau 00:00) mà chưa chạy thì chạy 1 lần duy nhất trong ngày
+    cleanupExpiredSubmissions().then(notifyCleaned);
+
+    // Đặt hẹn giờ tự động chạy đúng vào 00:00 đêm hàng ngày nếu máy tính vẫn đang bật
+    const cancelSchedule = scheduleDailyMidnightCleanup(notifyCleaned);
+    return () => cancelSchedule();
   }, []);
 
   // 2. Lắng nghe đồng bộ thời gian thực từ /roomSessions/{roomId} (Đồng bộ 2 chiều Máy tính <-> Điện thoại GV)

@@ -196,6 +196,13 @@ export const StudentUploadView: React.FC = () => {
       setUploadSuccess(true);
     } catch (error) {
       setIsUploading(false);
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('Quota') || msg.includes('resource-exhausted')) {
+        setErrorMsg(
+          'Hạn mức đọc/ghi miễn phí trong ngày của dự án Firebase Spark đã hết. Hệ thống sẽ tự động làm mới hạn mức vào ngày mai.'
+        );
+        return;
+      }
       setErrorMsg('Không thể gửi bài lên bảng. Vui lòng kiểm tra kết nối 3G/4G và thử lại.');
       handleFirestoreError(error, OperationType.CREATE, 'submissions');
     }

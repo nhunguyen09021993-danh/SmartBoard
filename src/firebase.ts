@@ -68,11 +68,20 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes('Quota') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('Free daily read units')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
-): never {
+): void {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -90,12 +99,20 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+
+  if (isFirestoreQuotaError(error)) {
+    console.warn('Firestore Quota Reached (graceful fallback): ', errInfo.error);
+    return;
+  }
+
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Kiểm tra kết nối tới Firestore khi khởi động
+// Kiểm tra kết nối tới Firestore khi khởi động (chỉ kiểm tra 1 lần duy nhất mỗi phiên trình duyệt để không tốn lượt đọc)
 async function testConnection() {
+  if (sessionStorage.getItem('educam_conn_tested') === '1') return;
+  sessionStorage.setItem('educam_conn_tested', '1');
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -118,17 +135,28 @@ export interface SubmissionRecord {
 }
 
 /**
- * Tự động dọn dẹp bài nộp cũ hơn 24 giờ (Client-side Auto-Cleanup)
- * Chạy ngầm mỗi khi màn hình Giáo viên (/) được mở để tiết kiệm 100% dung lượng gói Firebase Spark.
+ * Lấy chuỗi ngày hiện tại theo giờ địa phương (YYYY-MM-DD) để kiểm tra mốc 00:00 hàng ngày
  */
-export async function cleanupExpiredSubmissions(): Promise<number> {
-  // Chỉ chạy truy vấn dọn dẹp tối đa 6 giờ / lần trên mỗi trình duyệt để tiết kiệm hạn mức đọc miễn phí hàng ngày
-  const lastCleanupKey = 'educam_last_auto_cleanup_ms';
-  const lastRun = Number(localStorage.getItem(lastCleanupKey) || '0');
-  if (Date.now() - lastRun < 6 * 60 * 60 * 1000) {
+function getLocalTodayDateString(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Tự động dọn dẹp bài nộp đủ 24 giờ (Client-side Auto-Cleanup)
+ * Chỉ chạy duy nhất 1 lần mỗi ngày (sau mốc 00:00 hàng ngày) để tiết kiệm tối đa lượt đọc gói Firebase Spark.
+ */
+export async function cleanupExpiredSubmissions(forceAtMidnight: boolean = false): Promise<number> {
+  const lastCleanupDateKey = 'educam_last_cleanup_date';
+  const todayStr = getLocalTodayDateString();
+
+  // Nếu trong ngày hôm nay (tính từ 00:00) đã chạy dọn dẹp rồi thì bỏ qua hoàn toàn, không tốn 1 lượt đọc nào
+  if (!forceAtMidnight && localStorage.getItem(lastCleanupDateKey) === todayStr) {
     return 0;
   }
-  localStorage.setItem(lastCleanupKey, String(Date.now()));
 
   const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
   const submissionsRef = collection(db, 'submissions');
@@ -156,11 +184,50 @@ export async function cleanupExpiredSubmissions(): Promise<number> {
       await deleteDoc(doc(db, 'submissions', docSnap.id));
       deletedCount++;
     }
+
+    // Đánh dấu đã hoàn thành dọn dẹp cho ngày hôm nay
+    localStorage.setItem(lastCleanupDateKey, todayStr);
     return deletedCount;
   } catch (error) {
     console.warn('Không thể dọn dẹp tự động bản ghi cũ:', error);
     return 0;
   }
+}
+
+/**
+ * Đặt bộ hẹn giờ tự động kích hoạt dọn dẹp đúng vào lúc 00:00:00 mỗi ngày mới
+ */
+export function scheduleDailyMidnightCleanup(onCleaned?: (deletedCount: number) => void): () => void {
+  let timeoutId: number | null = null;
+
+  const scheduleNextMidnight = () => {
+    const now = new Date();
+    const nextMidnight = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + 1,
+      0,
+      0,
+      2 // 00:00:02 sáng ngày tiếp theo
+    );
+    const msUntilMidnight = nextMidnight.getTime() - now.getTime();
+
+    timeoutId = window.setTimeout(async () => {
+      const count = await cleanupExpiredSubmissions(true);
+      if (count > 0 && onCleaned) {
+        onCleaned(count);
+      }
+      scheduleNextMidnight();
+    }, msUntilMidnight);
+  };
+
+  scheduleNextMidnight();
+
+  return () => {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+    }
+  };
 }
 
 /**
@@ -190,5 +257,6 @@ export async function clearRoomSubmissions(roomId: string): Promise<number> {
     return deletedCount;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `submissions?roomId=${roomId}`);
+    return 0;
   }
 }
