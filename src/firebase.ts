@@ -16,6 +16,7 @@ import {
   deleteObject,
 } from 'firebase/storage';
 import defaultFirebaseConfig from '../firebase-applet-config.json';
+import { supabase, isSupabaseConfigured } from './supabase';
 
 // Hỗ trợ cả cấu hình mặc định (firebase-applet-config.json) lẫn biến môi trường trên Vercel (VITE_FIREBASE_*)
 const firebaseConfig = {
@@ -109,8 +110,9 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Kiểm tra kết nối tới Firestore khi khởi động (chỉ kiểm tra 1 lần duy nhất mỗi phiên trình duyệt để không tốn lượt đọc)
+// Kiểm tra kết nối tới Firestore khi khởi động (bỏ qua nếu đã bật Supabase)
 async function testConnection() {
+  if (isSupabaseConfigured) return;
   if (sessionStorage.getItem('educam_conn_tested') === '1') return;
   sessionStorage.setItem('educam_conn_tested', '1');
   try {
@@ -147,18 +149,52 @@ function getLocalTodayDateString(): string {
 
 /**
  * Tự động dọn dẹp bài nộp đủ 24 giờ (Client-side Auto-Cleanup)
- * Chỉ chạy duy nhất 1 lần mỗi ngày (sau mốc 00:00 hàng ngày) để tiết kiệm tối đa lượt đọc gói Firebase Spark.
+ * Chỉ chạy duy nhất 1 lần mỗi ngày (sau mốc 00:00 hàng ngày) trên cả Supabase hoặc Firebase.
  */
 export async function cleanupExpiredSubmissions(forceAtMidnight: boolean = false): Promise<number> {
   const lastCleanupDateKey = 'educam_last_cleanup_date';
   const todayStr = getLocalTodayDateString();
 
-  // Nếu trong ngày hôm nay (tính từ 00:00) đã chạy dọn dẹp rồi thì bỏ qua hoàn toàn, không tốn 1 lượt đọc nào
   if (!forceAtMidnight && localStorage.getItem(lastCleanupDateKey) === todayStr) {
     return 0;
   }
 
   const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
+
+  // --- NHÁNH 1: SUPABASE ---
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data: expiredRows, error } = await supabase
+        .from('submissions')
+        .select('id, storage_path')
+        .lt('created_at_ms', twentyFourHoursAgo);
+
+      if (error) throw error;
+      if (!expiredRows || expiredRows.length === 0) {
+        localStorage.setItem(lastCleanupDateKey, todayStr);
+        return 0;
+      }
+
+      const pathsToRemove = expiredRows
+        .map((r) => r.storage_path as string)
+        .filter((p) => p && p.trim().length > 0);
+
+      if (pathsToRemove.length > 0) {
+        await supabase.storage.from('submissions').remove(pathsToRemove);
+      }
+
+      const idsToRemove = expiredRows.map((r) => r.id as string);
+      await supabase.from('submissions').delete().in('id', idsToRemove);
+
+      localStorage.setItem(lastCleanupDateKey, todayStr);
+      return expiredRows.length;
+    } catch (err) {
+      console.warn('Không thể dọn dẹp tự động trên Supabase:', err);
+      return 0;
+    }
+  }
+
+  // --- NHÁNH 2: FIREBASE ---
   const submissionsRef = collection(db, 'submissions');
   const expiredQuery = query(
     submissionsRef,
@@ -172,20 +208,18 @@ export async function cleanupExpiredSubmissions(forceAtMidnight: boolean = false
 
     for (const docSnap of snapshot.docs) {
       const data = docSnap.data() as Omit<SubmissionRecord, 'id'>;
-      // Xóa file trên Firebase Storage nếu có sử dụng storagePath
       if (data.storagePath && data.storagePath.trim().length > 0) {
         try {
           const fileRef = ref(storage, data.storagePath);
           await deleteObject(fileRef);
         } catch {
-          // Bỏ qua nếu file đã bị xóa trước đó hoặc dùng lưu trữ nén trực tiếp
+          // Bỏ qua
         }
       }
       await deleteDoc(doc(db, 'submissions', docSnap.id));
       deletedCount++;
     }
 
-    // Đánh dấu đã hoàn thành dọn dẹp cho ngày hôm nay
     localStorage.setItem(lastCleanupDateKey, todayStr);
     return deletedCount;
   } catch (error) {
@@ -208,7 +242,7 @@ export function scheduleDailyMidnightCleanup(onCleaned?: (deletedCount: number) 
       now.getDate() + 1,
       0,
       0,
-      2 // 00:00:02 sáng ngày tiếp theo
+      2
     );
     const msUntilMidnight = nextMidnight.getTime() - now.getTime();
 
@@ -234,6 +268,34 @@ export function scheduleDailyMidnightCleanup(onCleaned?: (deletedCount: number) 
  * Xóa toàn bộ bài nộp của phòng học hiện tại theo yêu cầu của Giáo viên
  */
 export async function clearRoomSubmissions(roomId: string): Promise<number> {
+  // --- NHÁNH 1: SUPABASE ---
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data: rows, error } = await supabase
+        .from('submissions')
+        .select('id, storage_path')
+        .eq('room_id', roomId);
+
+      if (error) throw error;
+      if (!rows || rows.length === 0) return 0;
+
+      const paths = rows
+        .map((r) => r.storage_path as string)
+        .filter((p) => p && p.trim().length > 0);
+
+      if (paths.length > 0) {
+        await supabase.storage.from('submissions').remove(paths);
+      }
+
+      await supabase.from('submissions').delete().eq('room_id', roomId);
+      return rows.length;
+    } catch (err) {
+      console.error('Lỗi khi dọn phòng trên Supabase:', err);
+      return 0;
+    }
+  }
+
+  // --- NHÁNH 2: FIREBASE ---
   const submissionsRef = collection(db, 'submissions');
   const roomQuery = query(submissionsRef, where('roomId', '==', roomId));
 
@@ -248,7 +310,7 @@ export async function clearRoomSubmissions(roomId: string): Promise<number> {
           const fileRef = ref(storage, data.storagePath);
           await deleteObject(fileRef);
         } catch {
-          // Bỏ qua lỗi Storage nếu ảnh lưu trực tiếp
+          // Bỏ qua
         }
       }
       await deleteDoc(doc(db, 'submissions', docSnap.id));

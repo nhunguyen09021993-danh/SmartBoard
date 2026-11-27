@@ -12,6 +12,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { ref, deleteObject } from 'firebase/storage';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   PanelLeftClose,
   PanelLeftOpen,
@@ -42,6 +43,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import { supabase, isSupabaseConfigured } from '../supabase';
 import { QRCodeModal } from '../components/QRCodeModal';
 import { TeacherRemoteModal } from '../components/TeacherRemoteModal';
 import { InteractiveBoard, SharedBoardItemState } from '../components/InteractiveBoard';
@@ -90,7 +92,6 @@ export const TeacherView: React.FC = () => {
   const urlPass = (searchParams.get('pass') || '').trim().toUpperCase();
   const isRemoteMode = searchParams.get('remote') === '1';
 
-  // Mã định danh phiên thiết bị hiện tại (để phân biệt thao tác từ Máy tính và Điện thoại Giáo viên)
   const clientIdRef = useRef<string>(
     `client_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`
   );
@@ -111,7 +112,6 @@ export const TeacherView: React.FC = () => {
   const [isProjectingBoard, setIsProjectingBoard] = useState<boolean>(false);
   const [layoutMode, setLayoutMode] = useState<ViewLayoutMode>('single');
 
-  // Trạng thái đồng bộ nét vẽ, zoom/pan, xoay, bộ lọc màu giữa Máy tính và Điện thoại Giáo viên
   const [sharedBoardsMap, setSharedBoardsMap] = useState<Record<string, SharedBoardItemState>>({});
   const sharedBoardsRef = useRef<Record<string, SharedBoardItemState>>({});
 
@@ -120,9 +120,12 @@ export const TeacherView: React.FC = () => {
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
   const syncTimeoutRef = useRef<number | null>(null);
+  const supabaseBroadcastChannelRef = useRef<RealtimeChannel | null>(null);
 
-  // Hàm đẩy trạng thái phiên điều khiển lên Firestore (/roomSessions/{roomId}) — có gom nhóm (debounce 350ms) để tiết kiệm tối đa hạn mức gói Spark
-  const pushRoomSessionToFirestore = useCallback(
+  // Hàm đồng bộ trạng thái phiên điều khiển:
+  // - Khi dùng Supabase: Sử dụng Supabase Realtime Broadcast (WebSocket trực tiếp 0 tốn lượt đọc/ghi DB khi vẽ bút, rê Laser, Zoom/Pan) + lưu Postgres cho Passcode.
+  // - Khi dùng Firebase: Gom nhóm (debounce 350ms) lên Firestore.
+  const pushRoomSessionState = useCallback(
     async (overrides?: {
       nextPasscode?: string;
       nextLayoutMode?: ViewLayoutMode;
@@ -131,24 +134,64 @@ export const TeacherView: React.FC = () => {
       nextBoardsMap?: Record<string, SharedBoardItemState>;
       immediate?: boolean;
     }) => {
-      if ((isRemoteMode && !isRemoteUnlocked) || isQuotaExceeded) return;
+      if (isRemoteMode && !isRemoteUnlocked) return;
 
-      const executeWrite = async () => {
-        const activePass =
-          overrides?.nextPasscode ||
-          (isRemoteMode && remoteServerPasscode ? remoteServerPasscode : passcode);
-        const activeLayout = overrides?.nextLayoutMode || layoutMode;
-        const activePrimary =
-          overrides?.nextPrimaryId !== undefined ? overrides.nextPrimaryId : selectedPrimaryId;
-        const activeSecondary =
-          overrides?.nextSecondaryId !== undefined
-            ? overrides.nextSecondaryId
-            : selectedSecondaryId;
-        const activeBoards =
-          overrides?.nextBoardsMap !== undefined
-            ? overrides.nextBoardsMap
-            : sharedBoardsRef.current;
+      const activePass =
+        overrides?.nextPasscode ||
+        (isRemoteMode && remoteServerPasscode ? remoteServerPasscode : passcode);
+      const activeLayout = overrides?.nextLayoutMode || layoutMode;
+      const activePrimary =
+        overrides?.nextPrimaryId !== undefined ? overrides.nextPrimaryId : selectedPrimaryId;
+      const activeSecondary =
+        overrides?.nextSecondaryId !== undefined
+          ? overrides.nextSecondaryId
+          : selectedSecondaryId;
+      const activeBoards =
+        overrides?.nextBoardsMap !== undefined
+          ? overrides.nextBoardsMap
+          : sharedBoardsRef.current;
 
+      // --- NHÁNH 1: SUPABASE REALTIME BROADCAST (Mượt 60fps & 0 lượt đọc/ghi DB cho thao tác bảng) ---
+      if (isSupabaseConfigured && supabase) {
+        const sb = supabase;
+        if (supabaseBroadcastChannelRef.current) {
+          supabaseBroadcastChannelRef.current.send({
+            type: 'broadcast',
+            event: 'board-sync',
+            payload: {
+              roomId,
+              passcode: activePass,
+              layoutMode: activeLayout,
+              selectedPrimaryId: activePrimary || '',
+              selectedSecondaryId: activeSecondary || '',
+              boardsMap: activeBoards,
+              updatedBy: clientIdRef.current,
+            },
+          });
+        }
+
+        // Lưu trạng thái phiên xuống bảng room_sessions (debounce 600ms để điện thoại mới quét mã vào nhận được ngay)
+        if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
+        syncTimeoutRef.current = window.setTimeout(async () => {
+          const serializedBoards = JSON.stringify(activeBoards);
+          await sb.from('room_sessions').upsert({
+            room_id: roomId,
+            passcode: activePass,
+            layout_mode: activeLayout,
+            selected_primary_id: activePrimary || '',
+            selected_secondary_id: activeSecondary || '',
+            board_states_json: serializedBoards.length <= 840000 ? serializedBoards : '{}',
+            updated_by: clientIdRef.current,
+            updated_at_ms: Date.now(),
+          });
+        }, 600);
+        return;
+      }
+
+      // --- NHÁNH 2: FIREBASE FIRESTORE ---
+      if (isQuotaExceeded) return;
+
+      const executeFirebaseWrite = async () => {
         const sessionDocRef = doc(db, 'roomSessions', roomId);
         const serializedBoards = JSON.stringify(activeBoards);
 
@@ -174,10 +217,10 @@ export const TeacherView: React.FC = () => {
 
       if (overrides?.immediate) {
         if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
-        await executeWrite();
+        await executeFirebaseWrite();
       } else {
         if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
-        syncTimeoutRef.current = window.setTimeout(executeWrite, 350);
+        syncTimeoutRef.current = window.setTimeout(executeFirebaseWrite, 350);
       }
     },
     [
@@ -193,7 +236,7 @@ export const TeacherView: React.FC = () => {
     ]
   );
 
-  // 1. Tự động dọn dẹp bài nộp đủ 24 giờ: chỉ chạy 1 lần mỗi ngày sau mốc 00:00 để tiết kiệm tối đa lượt đọc
+  // 1. Tự động dọn dẹp bài nộp đủ 24 giờ đúng mốc 00:00 hàng ngày
   useEffect(() => {
     const notifyCleaned = (deletedCount: number) => {
       if (deletedCount > 0) {
@@ -202,34 +245,136 @@ export const TeacherView: React.FC = () => {
       }
     };
 
-    // Kiểm tra nếu sang ngày mới (sau 00:00) mà chưa chạy thì chạy 1 lần duy nhất trong ngày
     cleanupExpiredSubmissions().then(notifyCleaned);
-
-    // Đặt hẹn giờ tự động chạy đúng vào 00:00 đêm hàng ngày nếu máy tính vẫn đang bật
     const cancelSchedule = scheduleDailyMidnightCleanup(notifyCleaned);
     return () => cancelSchedule();
   }, []);
 
-  // 2. Lắng nghe đồng bộ thời gian thực từ /roomSessions/{roomId} (Đồng bộ 2 chiều Máy tính <-> Điện thoại GV)
+  // 2. Đồng bộ 2 chiều Máy tính <-> Điện thoại Giáo viên (Supabase Realtime Broadcast hoặc Firebase)
   useEffect(() => {
+    if (isSupabaseConfigured && supabase) {
+      const sb = supabase;
+      // Đọc thông tin phiên hiện tại từ bảng room_sessions khi mới vào phòng
+      sb.from('room_sessions')
+        .select('*')
+        .eq('room_id', roomId)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!data) {
+            if (!isRemoteMode) {
+              pushRoomSessionState({ immediate: true });
+            } else if (urlPass && urlPass.length >= 4) {
+              setRemoteServerPasscode(urlPass);
+              setPasscode(urlPass);
+              setIsRemoteUnlocked(true);
+            }
+            return;
+          }
+
+          const serverPass = String(data.passcode || '').trim().toUpperCase();
+          setRemoteServerPasscode(serverPass);
+
+          if (isRemoteMode) {
+            if (urlPass && urlPass === serverPass) {
+              setIsRemoteUnlocked(true);
+            }
+          } else if (serverPass && serverPass !== passcode) {
+            setPasscode(serverPass);
+            localStorage.setItem('educam_teacher_passcode', serverPass);
+          }
+
+          if (
+            data.layout_mode === 'single' ||
+            data.layout_mode === 'split-compare' ||
+            data.layout_mode === 'split-whiteboard'
+          ) {
+            setLayoutMode(data.layout_mode);
+          }
+          if (data.selected_primary_id) setSelectedPrimaryId(data.selected_primary_id);
+          if (data.selected_secondary_id) setSelectedSecondaryId(data.selected_secondary_id);
+          if (data.board_states_json) {
+            try {
+              const parsed = JSON.parse(data.board_states_json);
+              sharedBoardsRef.current = parsed;
+              setSharedBoardsMap(parsed);
+            } catch {
+              // Ignore
+            }
+          }
+        });
+
+      // Mở kênh Supabase Realtime Broadcast cho phòng hiện tại (Vẽ/Laser/Zoom không tốn DB reads)
+      const channel = sb.channel(`room_control_${roomId}`, {
+        config: {
+          broadcast: { self: false },
+        },
+      });
+
+      channel
+        .on('broadcast', { event: 'board-sync' }, ({ payload }) => {
+          if (!payload || payload.updatedBy === clientIdRef.current) return;
+
+          if (payload.passcode) {
+            const sp = String(payload.passcode).trim().toUpperCase();
+            setRemoteServerPasscode(sp);
+            if (!isRemoteMode) {
+              setPasscode(sp);
+              localStorage.setItem('educam_teacher_passcode', sp);
+            }
+          }
+          if (
+            payload.layoutMode === 'single' ||
+            payload.layoutMode === 'split-compare' ||
+            payload.layoutMode === 'split-whiteboard'
+          ) {
+            setLayoutMode(payload.layoutMode);
+          }
+          if (payload.selectedPrimaryId) {
+            setSelectedPrimaryId(payload.selectedPrimaryId);
+          }
+          if (payload.selectedSecondaryId) {
+            setSelectedSecondaryId(payload.selectedSecondaryId);
+          }
+          if (payload.boardsMap) {
+            sharedBoardsRef.current = payload.boardsMap;
+            setSharedBoardsMap(payload.boardsMap);
+          }
+        })
+        .subscribe();
+
+      supabaseBroadcastChannelRef.current = channel;
+
+      return () => {
+        sb.removeChannel(channel);
+        supabaseBroadcastChannelRef.current = null;
+      };
+    }
+
+    // --- DỰ PHÒNG FIREBASE ---
     const sessionDocRef = doc(db, 'roomSessions', roomId);
+
+    if (!isRemoteMode) {
+      pushRoomSessionState();
+    }
 
     const unsubscribe = onSnapshot(
       sessionDocRef,
       (docSnap) => {
         if (!docSnap.exists()) {
-          // Nếu máy tính giáo viên mở phòng mới, khởi tạo ngay phiên điều khiển
           if (!isRemoteMode) {
-            pushRoomSessionToFirestore();
+            pushRoomSessionState();
+          } else if (urlPass && urlPass.length >= 4) {
+            setRemoteServerPasscode(urlPass);
+            setPasscode(urlPass);
+            setIsRemoteUnlocked(true);
           }
           return;
         }
 
         const data = docSnap.data();
-        const serverPass = String(data.passcode || '');
+        const serverPass = String(data.passcode || '').trim().toUpperCase();
         setRemoteServerPasscode(serverPass);
 
-        // Kiểm tra mở khóa tự động nếu Giáo viên quét mã QR có kèm ?pass=XXXXXX
         if (isRemoteMode) {
           if (urlPass && urlPass === serverPass) {
             setIsRemoteUnlocked(true);
@@ -239,7 +384,6 @@ export const TeacherView: React.FC = () => {
           localStorage.setItem('educam_teacher_passcode', serverPass);
         }
 
-        // Nếu bản cập nhật đến từ thiết bị kia (ví dụ Điện thoại sửa bài -> Máy tính cập nhật theo ngay lập tức)
         if (data.updatedBy && data.updatedBy !== clientIdRef.current) {
           if (
             data.layoutMode === 'single' ||
@@ -263,7 +407,7 @@ export const TeacherView: React.FC = () => {
               sharedBoardsRef.current = parsed;
               setSharedBoardsMap(parsed);
             } catch {
-              // Ignore malformed JSON
+              // Ignore
             }
           }
         }
@@ -276,8 +420,75 @@ export const TeacherView: React.FC = () => {
     return () => unsubscribe();
   }, [roomId, isRemoteMode, urlPass]);
 
-  // 3. Lắng nghe danh sách bài nộp thời gian thực từ Cloud Firestore theo roomId
+  // 3. Lắng nghe danh sách bài nộp thời gian thực theo roomId (Supabase hoặc Firebase)
   useEffect(() => {
+    if (isSupabaseConfigured && supabase) {
+      const sb = supabase;
+      const fetchSubmissions = async () => {
+        const { data, error } = await sb
+          .from('submissions')
+          .select('*')
+          .eq('room_id', roomId)
+          .order('created_at_ms', { ascending: false });
+
+        if (error) {
+          console.warn('Lỗi tải bài nộp từ Supabase:', error);
+          return;
+        }
+
+        const items: SubmissionRecord[] = (data || []).map((row) => ({
+          id: String(row.id),
+          roomId: String(row.room_id || ''),
+          groupName: String(row.group_name || 'Nhóm học sinh'),
+          members: String(row.members || ''),
+          imageUrl: String(row.image_url || ''),
+          storagePath: String(row.storage_path || ''),
+          createdAtMs: Number(row.created_at_ms || Date.now()),
+          createdAt: row.created_at,
+        }));
+
+        setSubmissions(items);
+
+        if (items.length > 0) {
+          setSelectedPrimaryId((prev) => {
+            if (prev && items.some((it) => it.id === prev)) return prev;
+            return items[0].id;
+          });
+          setSelectedSecondaryId((prev) => {
+            if (prev && items.some((it) => it.id === prev)) return prev;
+            return items.length > 1 ? items[1].id : items[0].id;
+          });
+        } else {
+          setSelectedPrimaryId(null);
+          setSelectedSecondaryId(null);
+        }
+      };
+
+      fetchSubmissions();
+
+      // Lắng nghe thay đổi bảng submissions theo thời gian thực qua Supabase Postgres Changes
+      const subChannel = sb
+        .channel(`submissions_room_${roomId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'submissions',
+            filter: `room_id=eq.${roomId}`,
+          },
+          () => {
+            fetchSubmissions();
+          }
+        )
+        .subscribe();
+
+      return () => {
+        sb.removeChannel(subChannel);
+      };
+    }
+
+    // --- DỰ PHÒNG FIREBASE ---
     const submissionsRef = collection(db, 'submissions');
     const q = query(submissionsRef, where('roomId', '==', roomId));
 
@@ -331,7 +542,6 @@ export const TeacherView: React.FC = () => {
     return () => unsubscribe();
   }, [roomId]);
 
-  // Lắng nghe phím Esc để thoát chế độ Chiếu màn hình
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isProjectingBoard) {
@@ -342,7 +552,6 @@ export const TeacherView: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isProjectingBoard]);
 
-  // Bật/Tắt chế độ "Chiếu màn hình" (Tận dụng tối đa 100% khung hình cho bảng chiếu như ảnh mẫu)
   const handleToggleProjectBoard = async () => {
     const nextState = !isProjectingBoard;
     setIsProjectingBoard(nextState);
@@ -354,7 +563,7 @@ export const TeacherView: React.FC = () => {
           await document.documentElement.requestFullscreen();
         }
       } catch {
-        // Trong iframe có thể không bật native fullscreen, chế độ Chiếu màn hình vẫn phóng tối đa 100% viewport
+        // Ignore
       }
     } else {
       try {
@@ -379,27 +588,26 @@ export const TeacherView: React.FC = () => {
   const handleChangePasscode = (newPasscode: string) => {
     localStorage.setItem('educam_teacher_passcode', newPasscode);
     setPasscode(newPasscode);
-    pushRoomSessionToFirestore({ nextPasscode: newPasscode });
+    pushRoomSessionState({ nextPasscode: newPasscode, immediate: true });
     setStatusToast(`Đã cập nhật Passcode Giáo viên mới: ${newPasscode}`);
     setTimeout(() => setStatusToast(null), 3500);
   };
 
   const handleSelectLayoutMode = (mode: ViewLayoutMode) => {
     setLayoutMode(mode);
-    pushRoomSessionToFirestore({ nextLayoutMode: mode });
+    pushRoomSessionState({ nextLayoutMode: mode });
   };
 
   const handleSelectPrimarySubmission = (id: string) => {
     setSelectedPrimaryId(id);
-    pushRoomSessionToFirestore({ nextPrimaryId: id });
+    pushRoomSessionState({ nextPrimaryId: id });
   };
 
   const handleSelectSecondarySubmission = (id: string) => {
     setSelectedSecondaryId(id);
-    pushRoomSessionToFirestore({ nextSecondaryId: id });
+    pushRoomSessionState({ nextSecondaryId: id });
   };
 
-  // Khi giáo viên vẽ, xoay, lọc màu, zoom/pan trên bảng -> đồng bộ ngay lên Firestore
   const handleSyncBoardState = useCallback(
     (boardKey: string, nextState: SharedBoardItemState) => {
       const updatedMap = {
@@ -408,9 +616,9 @@ export const TeacherView: React.FC = () => {
       };
       sharedBoardsRef.current = updatedMap;
       setSharedBoardsMap(updatedMap);
-      pushRoomSessionToFirestore({ nextBoardsMap: updatedMap });
+      pushRoomSessionState({ nextBoardsMap: updatedMap });
     },
-    [pushRoomSessionToFirestore]
+    [pushRoomSessionState]
   );
 
   const handleConfirmClearRoom = async () => {
@@ -419,10 +627,12 @@ export const TeacherView: React.FC = () => {
       const count = await clearRoomSubmissions(roomId);
       sharedBoardsRef.current = {};
       setSharedBoardsMap({});
-      await pushRoomSessionToFirestore({
+      setSubmissions([]);
+      await pushRoomSessionState({
         nextPrimaryId: '',
         nextSecondaryId: '',
         nextBoardsMap: {},
+        immediate: true,
       });
       setShowClearConfirm(false);
       setStatusToast(`Đã dọn sạch ${count} bài nộp trong phòng ${roomId}.`);
@@ -437,6 +647,20 @@ export const TeacherView: React.FC = () => {
     sub: SubmissionRecord
   ) => {
     e.stopPropagation();
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        if (sub.storagePath && sub.storagePath.trim().length > 0) {
+          await supabase.storage.from('submissions').remove([sub.storagePath]);
+        }
+        await supabase.from('submissions').delete().eq('id', sub.id);
+        setSubmissions((prev) => prev.filter((item) => item.id !== sub.id));
+      } catch (err) {
+        console.error('Lỗi xóa bài nộp trên Supabase:', err);
+      }
+      return;
+    }
+
     try {
       if (sub.storagePath && sub.storagePath.trim().length > 0) {
         try {
@@ -453,13 +677,32 @@ export const TeacherView: React.FC = () => {
 
   const handleCreateSampleSubmission = async (type: 'math' | 'science') => {
     const sampleDataUrl = generateSampleStudentWorksheet(type);
+    const groupTitle = type === 'math' ? 'Nhóm 1 (Toán Hình)' : 'Nhóm 2 (Sinh Học)';
+    const membersNote =
+      type === 'math'
+        ? 'Minh Anh, Quốc Bảo, Gia Huy — Bài tập Hệ thức lượng'
+        : 'Thảo Vy, Hoàng Nam — Sơ đồ mạch gỗ & quang hợp';
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('submissions').insert({
+        room_id: roomId,
+        group_name: groupTitle,
+        members: membersNote,
+        image_url: sampleDataUrl,
+        storage_path: '',
+        created_at_ms: Date.now(),
+      });
+      if (!error) {
+        setStatusToast('Đã thêm bài làm mẫu vào danh sách lớp học (Supabase).');
+        setTimeout(() => setStatusToast(null), 3000);
+        return;
+      }
+    }
+
     const payload = {
       roomId,
-      groupName: type === 'math' ? 'Nhóm 1 (Toán Hình)' : 'Nhóm 2 (Sinh Học)',
-      members:
-        type === 'math'
-          ? 'Minh Anh, Quốc Bảo, Gia Huy — Bài tập Hệ thức lượng'
-          : 'Thảo Vy, Hoàng Nam — Sơ đồ mạch gỗ & quang hợp',
+      groupName: groupTitle,
+      members: membersNote,
       imageUrl: sampleDataUrl,
       storagePath: '',
       createdAtMs: Date.now(),
@@ -496,7 +739,6 @@ export const TeacherView: React.FC = () => {
     }
   };
 
-  // Màn hình xác thực Passcode khi truy cập chế độ Điều khiển từ xa của Giáo viên (?remote=1)
   const handleVerifyRemotePasscode = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = enteredPasscodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -510,7 +752,7 @@ export const TeacherView: React.FC = () => {
     if (cleaned === expectedPass) {
       setPasscode(cleaned);
       setIsRemoteUnlocked(true);
-      await pushRoomSessionToFirestore({ nextPasscode: cleaned });
+      await pushRoomSessionState({ nextPasscode: cleaned, immediate: true });
     } else {
       setStatusToast('Passcode Giáo viên chưa chính xác. Vui lòng xem trên máy tính Giáo viên.');
       setTimeout(() => setStatusToast(null), 3500);
@@ -579,10 +821,8 @@ export const TeacherView: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-screen bg-slate-950 text-slate-100 overflow-hidden">
-      {/* Ẩn hoàn toàn Header khi đang bật chế độ "Chiếu màn hình" để phóng tối đa Bảng chiếu như hình mẫu */}
       {!isProjectingBoard && (
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2 shrink-0">
-          {/* Khu vực 1: Mở/đóng danh sách bài nộp & Thương hiệu */}
           <div className="flex items-center gap-2.5">
             <button
               onClick={() => setIsSidebarOpen((v) => !v)}
@@ -612,7 +852,6 @@ export const TeacherView: React.FC = () => {
             )}
           </div>
 
-          {/* Khu vực 2: Chế độ hiển thị 1 màn hình / So sánh 2 nhóm / Bài làm + Bảng trắng */}
           <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
             <button
               onClick={() => handleSelectLayoutMode('single')}
@@ -649,9 +888,7 @@ export const TeacherView: React.FC = () => {
             </button>
           </div>
 
-          {/* Khu vực 3: Nút Chiếu màn hình, Nút Giáo viên (Passcode & QR), Mã phòng học sinh, Dọn phòng */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Nút CHIẾU MÀN HÌNH theo yêu cầu để phóng tối đa vùng bảng chiếu */}
             <button
               onClick={handleToggleProjectBoard}
               title="Chiếu màn hình: Ẩn các thanh phụ để phóng tối đa vùng bảng chiếu giúp học sinh quan sát rõ nhất"
@@ -661,7 +898,6 @@ export const TeacherView: React.FC = () => {
               <span>Chiếu màn hình</span>
             </button>
 
-            {/* Nút GIÁO VIÊN: Mở Passcode & Mã QR riêng cho Giáo viên quét điều khiển từ điện thoại */}
             <button
               onClick={() => setIsTeacherModalOpen(true)}
               title="Mở mã QR & Passcode dành riêng cho Giáo viên để cầm điện thoại điều khiển và sửa bài từ xa"
@@ -693,9 +929,7 @@ export const TeacherView: React.FC = () => {
         </header>
       )}
 
-      {/* Vùng thân chính: Sidebar danh sách bài nộp + Khu vực Bảng tương tác */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
-        {/* Nút thu nhỏ nổi gọn ở góc trên khi đang ở chế độ Chiếu màn hình để giáo viên thoát hoặc mở nhanh QR */}
         {isProjectingBoard && (
           <div className="fixed top-2 right-44 z-40 flex items-center gap-1.5">
             <button
@@ -717,7 +951,6 @@ export const TeacherView: React.FC = () => {
           </div>
         )}
 
-        {/* Sidebar Danh sách bài nộp thời gian thực (Ẩn khi đang bật Chiếu màn hình) */}
         {isSidebarOpen && !isProjectingBoard && (
           <aside className="flex flex-col w-72 border-r border-slate-800 bg-slate-900/80 shrink-0">
             <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
@@ -848,7 +1081,6 @@ export const TeacherView: React.FC = () => {
           </aside>
         )}
 
-        {/* Vùng Bảng tương tác chính (Chiếm 100% diện tích khi bật Chiếu màn hình) */}
         <main className="flex-1 flex min-w-0 h-full overflow-hidden">
           {layoutMode === 'single' && (
             <div className="flex-1 h-full min-w-0">
@@ -934,13 +1166,14 @@ export const TeacherView: React.FC = () => {
         </main>
       </div>
 
-      {/* Ẩn Footer khi đang bật chế độ Chiếu màn hình để tối đa không gian bảng */}
       {!isProjectingBoard && (
         <footer className="flex items-center justify-between border-t border-slate-800/80 bg-slate-900 px-4 py-1.5 text-xs text-slate-400 shrink-0">
           <span className="truncate">
             Dữ liệu bài làm được lưu tự động trong 24 giờ để giáo viên tải về, sau đó hệ thống tự động xóa.
           </span>
           <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400 shrink-0">
+            <span>{isSupabaseConfigured ? 'Cơ sở dữ liệu: Supabase' : 'Cơ sở dữ liệu: Firebase'}</span>
+            <span>·</span>
             <span>Phòng: {roomId}</span>
             <span>·</span>
             <a
@@ -955,7 +1188,6 @@ export const TeacherView: React.FC = () => {
         </footer>
       )}
 
-      {/* Modal Mã QR & Passcode dành riêng cho Giáo viên */}
       <TeacherRemoteModal
         isOpen={isTeacherModalOpen}
         onClose={() => setIsTeacherModalOpen(false)}
@@ -964,7 +1196,6 @@ export const TeacherView: React.FC = () => {
         onChangePasscode={handleChangePasscode}
       />
 
-      {/* Thông báo nhanh (Toast) */}
       {statusToast && (
         <div className="fixed bottom-10 right-5 z-50 flex items-center gap-2 rounded-xl border border-sky-500/40 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-sky-300 shadow-2xl">
           <span>{statusToast}</span>
@@ -974,7 +1205,6 @@ export const TeacherView: React.FC = () => {
         </div>
       )}
 
-      {/* Hộp thoại xác nhận Dọn sạch phòng hiện tại */}
       {showClearConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
@@ -985,7 +1215,7 @@ export const TeacherView: React.FC = () => {
               </h3>
             </div>
             <p className="mt-3 text-sm text-slate-300 leading-relaxed">
-              Thao tác này sẽ xóa ngay lập tức toàn bộ <strong>{submissions.length} bài làm</strong> và file ảnh của tiết học đang mở trên cả Cloud Firestore và Firebase Storage.
+              Thao tác này sẽ xóa ngay lập tức toàn bộ <strong>{submissions.length} bài làm</strong> và file ảnh của tiết học đang mở.
             </p>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button

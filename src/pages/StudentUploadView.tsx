@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { db, storage, handleFirestoreError, OperationType } from '../firebase';
+import { supabase, isSupabaseConfigured } from '../supabase';
 import { compressAndRotateImage } from '../utils/imageCompression';
 
 export const StudentUploadView: React.FC = () => {
@@ -123,18 +124,71 @@ export const StudentUploadView: React.FC = () => {
       return;
     }
 
-    // Lưu tên nhóm vào localStorage để lần gửi tiếp theo trong tiết học không phải nhập lại
     localStorage.setItem('educam_student_group_name', cleanGroup);
     localStorage.setItem('educam_student_members', cleanMembers);
 
     setIsUploading(true);
-    setUploadProgress(12);
+    setUploadProgress(15);
 
     let finalImageUrl = compressedPreview.dataUrl;
     let finalStoragePath = '';
 
-    // 1. Thử tải file ảnh đã nén lên Firebase Storage kèm thanh tiến trình (%)
-    // Nếu dự án Firebase Spark chưa kích hoạt Storage bucket, tự động chuyển mượt mà sang lưu ảnh nén trực tiếp trên Firestore
+    // --- NHÁNH 1: SỬ DỤNG SUPABASE (Storage + Postgres + Realtime Broadcast) ---
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const storagePath = `${cleanRoom}/${Date.now()}_${Math.random()
+          .toString(36)
+          .substring(2, 8)}.jpg`;
+
+        setUploadProgress(40);
+        const { error: storageErr } = await supabase.storage
+          .from('submissions')
+          .upload(storagePath, compressedPreview.blob, {
+            contentType: 'image/jpeg',
+            upsert: false,
+          });
+
+        if (!storageErr) {
+          const { data: publicUrlData } = supabase.storage
+            .from('submissions')
+            .getPublicUrl(storagePath);
+          if (publicUrlData?.publicUrl) {
+            finalImageUrl = publicUrlData.publicUrl;
+            finalStoragePath = storagePath;
+          }
+        }
+      } catch {
+        // Nếu chưa tạo bucket 'submissions', tự động dùng ảnh nén DataURL
+      }
+
+      try {
+        setUploadProgress(85);
+        const { error: dbErr } = await supabase.from('submissions').insert({
+          room_id: cleanRoom,
+          group_name: cleanGroup.slice(0, 80),
+          members: cleanMembers.slice(0, 300),
+          image_url: finalImageUrl,
+          storage_path: finalStoragePath,
+          created_at_ms: Date.now(),
+        });
+
+        if (dbErr) throw dbErr;
+
+        setUploadProgress(100);
+        setIsUploading(false);
+        setUploadSuccess(true);
+        return;
+      } catch (err) {
+        setIsUploading(false);
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMsg(
+          `Không thể lưu bài nộp lên Supabase (${msg}). Hãy kiểm tra bạn đã chạy file supabase_setup.sql trong SQL Editor chưa.`
+        );
+        return;
+      }
+    }
+
+    // --- NHÁNH 2: DỰ PHÒNG FIREBASE ---
     try {
       const storagePath = `submissions/${cleanRoom}/${Date.now()}_${Math.random()
         .toString(36)
@@ -172,13 +226,11 @@ export const StudentUploadView: React.FC = () => {
       finalImageUrl = uploadedUrl;
       finalStoragePath = storagePath;
     } catch {
-      // Dự phòng an toàn 100%: Sử dụng DataURL đã nén chuẩn Full HD (<700KB) để hoạt động tức thì trên gói Spark
       setUploadProgress(80);
       finalImageUrl = compressedPreview.dataUrl;
       finalStoragePath = '';
     }
 
-    // 2. Lưu bản ghi vào Cloud Firestore để màn hình Giáo viên nhận thời gian thực
     try {
       setUploadProgress(92);
       await addDoc(collection(db, 'submissions'), {
@@ -199,7 +251,7 @@ export const StudentUploadView: React.FC = () => {
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes('Quota') || msg.includes('resource-exhausted')) {
         setErrorMsg(
-          'Hạn mức đọc/ghi miễn phí trong ngày của dự án Firebase Spark đã hết. Hệ thống sẽ tự động làm mới hạn mức vào ngày mai.'
+          'Hạn mức đọc/ghi miễn phí trong ngày của dự án Firebase Spark đã hết. Bạn hãy kết nối VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY để không còn giới hạn lượt đọc.'
         );
         return;
       }
@@ -220,7 +272,6 @@ export const StudentUploadView: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6">
       <div className="mx-auto w-full max-w-md">
-        {/* Header nhỏ gọn cho điện thoại */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3.5">
           <div>
             <h1 className="text-lg font-extrabold text-white">Nộp bài lên Bảng lớp học</h1>
@@ -237,7 +288,6 @@ export const StudentUploadView: React.FC = () => {
           </Link>
         </div>
 
-        {/* Trạng thái gửi bài thành công */}
         {uploadSuccess ? (
           <div className="mt-6 rounded-3xl border border-emerald-500/40 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
@@ -271,7 +321,6 @@ export const StudentUploadView: React.FC = () => {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            {/* Mã phòng học (Nếu quét QR đã có sẵn, hoặc cho phép nhập tay 6 ký tự) */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
                 <Hash className="w-3.5 h-3.5 text-sky-400" />
@@ -288,7 +337,6 @@ export const StudentUploadView: React.FC = () => {
               />
             </div>
 
-            {/* Thông tin nhóm tối giản */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3.5">
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300">
@@ -322,9 +370,7 @@ export const StudentUploadView: React.FC = () => {
               </div>
             </div>
 
-            {/* Khu vực Chụp ảnh Camera sau hoặc Chọn ảnh từ máy */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-              {/* Input ẩn kích hoạt trực tiếp camera sau trên điện thoại */}
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -333,7 +379,6 @@ export const StudentUploadView: React.FC = () => {
                 onChange={handleFileChange}
                 className="hidden"
               />
-              {/* Input ẩn chọn ảnh có sẵn từ thư viện máy */}
               <input
                 ref={galleryInputRef}
                 type="file"
@@ -362,7 +407,6 @@ export const StudentUploadView: React.FC = () => {
                 </button>
               </div>
 
-              {/* Hiển thị ảnh xem trước (Preview) kèm nút xoay ảnh */}
               {isCompressing && (
                 <div className="mt-4 rounded-xl bg-slate-950 p-6 text-center text-xs text-sky-300">
                   Đang tối ưu độ nét Full HD & giữ màu sắc...
@@ -417,7 +461,6 @@ export const StudentUploadView: React.FC = () => {
               </div>
             )}
 
-            {/* Thanh tiến trình tải lên (%) */}
             {isUploading && (
               <div className="rounded-2xl border border-sky-500/30 bg-slate-900 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-sky-300">
@@ -433,7 +476,6 @@ export const StudentUploadView: React.FC = () => {
               </div>
             )}
 
-            {/* Nút Gửi bài lên bảng */}
             <button
               type="submit"
               disabled={isUploading || isCompressing || !compressedPreview}
