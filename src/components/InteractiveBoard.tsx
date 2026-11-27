@@ -1,0 +1,1247 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  RotateCw,
+  Maximize,
+  Pen,
+  Highlighter,
+  Sparkles,
+  Minus,
+  MoveUpRight,
+  Circle,
+  Square,
+  Eraser,
+  Undo2,
+  Redo2,
+  Trash2,
+  Grid,
+  Axis3d,
+  Download,
+  Hand,
+  SunMedium,
+  Contrast,
+  Image as ImageIcon,
+} from 'lucide-react';
+import { SubmissionRecord } from '../firebase';
+
+export type ToolType =
+  | 'pan'
+  | 'pen'
+  | 'highlighter'
+  | 'laser'
+  | 'line'
+  | 'arrow'
+  | 'circle'
+  | 'rect'
+  | 'eraser';
+
+export type FilterMode = 'original' | 'magic' | 'bw';
+export type OverlayMode = 'none' | 'grid' | 'oxy';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface AnnotationStroke {
+  id: string;
+  tool: Exclude<ToolType, 'pan' | 'laser'>;
+  color: string;
+  size: number;
+  opacity: number;
+  points: Point[];
+}
+
+interface LaserTrailPoint {
+  x: number;
+  y: number;
+  timestamp: number;
+}
+
+interface InteractiveBoardProps {
+  submission: SubmissionRecord | null;
+  isWhiteboard?: boolean;
+  boardTitle?: string;
+  onOpenQR?: () => void;
+  onLoadSample?: (type: 'math' | 'science') => void;
+}
+
+const COLORS = [
+  { name: 'Đỏ sửa bài', value: '#EF4444' },
+  { name: 'Xanh dương', value: '#3B82F6' },
+  { name: 'Vàng nổi bật', value: '#EAB308' },
+  { name: 'Đen', value: '#0F172A' },
+  { name: 'Trắng', value: '#FFFFFF' },
+];
+
+const SIZES = [
+  { label: 'Mảnh', value: 3 },
+  { label: 'Vừa', value: 6 },
+  { label: 'Đậm', value: 12 },
+];
+
+export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
+  submission,
+  isWhiteboard = false,
+  boardTitle,
+  onOpenQR,
+  onLoadSample,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Image element đã tải
+  const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+  // Cache các bản ảnh đã qua bộ lọc (Original, Magic Color, B&W)
+  const filteredCanvasCacheRef = useRef<{
+    original: HTMLCanvasElement | null;
+    magic: HTMLCanvasElement | null;
+    bw: HTMLCanvasElement | null;
+  }>({ original: null, magic: null, bw: null });
+
+  // Trạng thái biến đổi khung nhìn (Zoom, Pan, Xoay)
+  const [scale, setScale] = useState<number>(1);
+  const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
+  const [rotation, setRotation] = useState<number>(0); // 0, 90, 180, 270
+  const [filterMode, setFilterMode] = useState<FilterMode>('magic'); // Mặc định Magic Color
+
+  // Bộ công cụ bảng thông minh
+  const [activeTool, setActiveTool] = useState<ToolType>('pen');
+  const [strokeColor, setStrokeColor] = useState<string>('#EF4444');
+  const [strokeSize, setStrokeSize] = useState<number>(6);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
+
+  // Gốc tọa độ Oxy có thể kéo di chuyển đè lên hình vẽ của học sinh (tọa độ trên không gian bài làm)
+  const [oxyOrigin, setOxyOrigin] = useState<Point>({ x: 640, y: 450 });
+  const [isDraggingOxy, setIsDraggingOxy] = useState<boolean>(false);
+
+  // Lịch sử nét vẽ theo từng bài nộp
+  const [strokesMap, setStrokesMap] = useState<Record<string, AnnotationStroke[]>>({});
+  const [redoMap, setRedoMap] = useState<Record<string, AnnotationStroke[]>>({});
+
+  const currentBoardId = isWhiteboard ? 'whiteboard-main' : submission?.id || 'empty';
+  const currentStrokes = strokesMap[currentBoardId] || [];
+  const currentRedo = redoMap[currentBoardId] || [];
+
+  // Trạng thái đang thao tác chuột/cảm ứng
+  const [isPointerDown, setIsPointerDown] = useState<boolean>(false);
+  const [panStart, setPanStart] = useState<Point>({ x: 0, y: 0 });
+  const [draftStroke, setDraftStroke] = useState<AnnotationStroke | null>(null);
+  const laserPointsRef = useRef<LaserTrailPoint[]>([]);
+  const animFrameRef = useRef<number | null>(null);
+
+  // Kích thước trang chuẩn (dùng cho Whiteboard hoặc ảnh bài làm)
+  const pageWidth = isWhiteboard ? 1400 : loadedImage?.naturalWidth || 1280;
+  const pageHeight = isWhiteboard ? 960 : loadedImage?.naturalHeight || 900;
+
+  // Khởi tạo bộ lọc xử lý hình ảnh giữ màu sắc (Magic Color & High-Contrast B&W)
+  const buildFilteredCanvases = useCallback((img: HTMLImageElement) => {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+
+    // 1. Original
+    const origCanvas = document.createElement('canvas');
+    origCanvas.width = w;
+    origCanvas.height = h;
+    const origCtx = origCanvas.getContext('2d')!;
+    origCtx.drawImage(img, 0, 0);
+
+    // 2. Magic Color (Tài liệu giữ màu — khử bóng mờ, làm nền giấy trắng sáng, giữ nguyên màu mực & vật thể)
+    const magicCanvas = document.createElement('canvas');
+    magicCanvas.width = w;
+    magicCanvas.height = h;
+    const magicCtx = magicCanvas.getContext('2d')!;
+    magicCtx.drawImage(img, 0, 0);
+
+    // 3. B&W (Trắng đen tương phản cao cho bài viết bút chì mờ)
+    const bwCanvas = document.createElement('canvas');
+    bwCanvas.width = w;
+    bwCanvas.height = h;
+    const bwCtx = bwCanvas.getContext('2d')!;
+    bwCtx.drawImage(img, 0, 0);
+
+    try {
+      const imgData = origCtx.getImageData(0, 0, w, h);
+      const src = imgData.data;
+
+      const magicData = magicCtx.createImageData(w, h);
+      const mDst = magicData.data;
+
+      const bwData = bwCtx.createImageData(w, h);
+      const bDst = bwData.data;
+
+      for (let i = 0; i < src.length; i += 4) {
+        const r = src[i];
+        const g = src[i + 1];
+        const b = src[i + 2];
+        const a = src[i + 3];
+
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const chroma = maxC - minC;
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+        // --- Xử lý Magic Color ---
+        // Nếu điểm ảnh là nền giấy xám/vàng nhạt (độ bão hòa màu thấp và độ sáng khá cao) -> đẩy lên trắng sáng
+        if (chroma < 32 && luma > 148) {
+          const boost = Math.min(255, luma * 1.28 + 24);
+          const blend = Math.min(1, (luma - 148) / 65);
+          mDst[i] = Math.min(255, r * (1 - blend) + boost * blend);
+          mDst[i + 1] = Math.min(255, g * (1 - blend) + boost * blend);
+          mDst[i + 2] = Math.min(255, b * (1 - blend) + boost * blend);
+          mDst[i + 3] = a;
+        } else {
+          // Giữ nguyên và làm tươi sắc độ của mực xanh/đỏ, bút dạ quang và màu tô vật thể
+          const contrastFactor = 1.18;
+          mDst[i] = Math.max(0, Math.min(255, (r - 128) * contrastFactor + 132));
+          mDst[i + 1] = Math.max(0, Math.min(255, (g - 128) * contrastFactor + 132));
+          mDst[i + 2] = Math.max(0, Math.min(255, (b - 128) * contrastFactor + 132));
+          mDst[i + 3] = a;
+        }
+
+        // --- Xử lý B&W tương phản cao ---
+        // Làm đậm nét bút chì mờ và làm trắng nền giấy
+        let gray = (luma - 140) * 1.85 + 140;
+        if (gray > 210) gray = 255;
+        if (gray < 45) gray = gray * 0.6;
+        const clampedGray = Math.max(0, Math.min(255, gray));
+        bDst[i] = clampedGray;
+        bDst[i + 1] = clampedGray;
+        bDst[i + 2] = clampedGray;
+        bDst[i + 3] = a;
+      }
+
+      magicCtx.putImageData(magicData, 0, 0);
+      bwCtx.putImageData(bwData, 0, 0);
+    } catch {
+      // Dự phòng bằng CSS filter trên context nếu ảnh bị giới hạn CORS
+      magicCtx.filter = 'brightness(1.14) contrast(1.26) saturate(1.18)';
+      magicCtx.drawImage(img, 0, 0);
+      bwCtx.filter = 'grayscale(1) contrast(1.75) brightness(1.12)';
+      bwCtx.drawImage(img, 0, 0);
+    }
+
+    filteredCanvasCacheRef.current = {
+      original: origCanvas,
+      magic: magicCanvas,
+      bw: bwCanvas,
+    };
+  }, []);
+
+  // Căn chỉnh bài làm vừa khít khung nhìn (Reset View 1 chạm)
+  const fitToScreen = useCallback(
+    (customImgWidth?: number, customImgHeight?: number, customRot?: number) => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      if (cw === 0 || ch === 0) return;
+
+      const rot = customRot !== undefined ? customRot : rotation;
+      const isSideways = rot % 180 !== 0;
+
+      const rawW = customImgWidth || pageWidth;
+      const rawH = customImgHeight || pageHeight;
+
+      const effectiveW = isSideways ? rawH : rawW;
+      const effectiveH = isSideways ? rawW : rawH;
+
+      const padding = 48;
+      const scaleX = (cw - padding) / effectiveW;
+      const scaleY = (ch - padding) / effectiveH;
+      const nextScale = Math.max(0.2, Math.min(scaleX, scaleY, 1.5));
+
+      setScale(nextScale);
+      setOffset({
+        x: cw / 2,
+        y: ch / 2,
+      });
+    },
+    [pageWidth, pageHeight, rotation]
+  );
+
+  // Tải ảnh khi giáo viên chọn bài nộp mới
+  useEffect(() => {
+    if (isWhiteboard) {
+      setLoadedImage(null);
+      setRotation(0);
+      setOxyOrigin({ x: 700, y: 480 });
+      setTimeout(() => fitToScreen(1400, 960, 0), 30);
+      return;
+    }
+
+    if (!submission?.imageUrl) {
+      setLoadedImage(null);
+      return;
+    }
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      buildFilteredCanvases(img);
+      setLoadedImage(img);
+      setRotation(0);
+      setOxyOrigin({
+        x: Math.round(img.naturalWidth / 2),
+        y: Math.round(img.naturalHeight / 2),
+      });
+      setTimeout(() => fitToScreen(img.naturalWidth, img.naturalHeight, 0), 30);
+    };
+    img.src = submission.imageUrl;
+  }, [submission?.id, submission?.imageUrl, isWhiteboard, buildFilteredCanvases]);
+
+  // Chuyển đổi tọa độ chuột trên màn hình sang tọa độ điểm trên trang bài làm
+  const screenToPageCoords = useCallback(
+    (clientX: number, clientY: number): Point => {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0, y: 0 };
+      const rect = canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+
+      // Đưa về tâm offset
+      const dx = (sx - offset.x) / scale;
+      const dy = (sy - offset.y) / scale;
+
+      // Xoay ngược góc rotation
+      const rad = (-rotation * Math.PI) / 180;
+      const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
+
+      return {
+        x: rx + pageWidth / 2,
+        y: ry + pageHeight / 2,
+      };
+    },
+    [offset, scale, rotation, pageWidth, pageHeight]
+  );
+
+  // Vẽ một nét bút hoặc hình học lên context
+  const drawSingleStroke = (ctx: CanvasRenderingContext2D, stroke: AnnotationStroke) => {
+    if (stroke.points.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.size;
+    ctx.globalAlpha = stroke.opacity;
+
+    if (stroke.tool === 'pen' || stroke.tool === 'highlighter') {
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+      }
+      if (stroke.points.length === 1) {
+        ctx.lineTo(stroke.points[0].x + 0.5, stroke.points[0].y + 0.5);
+      }
+      ctx.stroke();
+    } else if (stroke.tool === 'line' && stroke.points.length >= 2) {
+      const start = stroke.points[0];
+      const end = stroke.points[stroke.points.length - 1];
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+    } else if (stroke.tool === 'arrow' && stroke.points.length >= 2) {
+      const start = stroke.points[0];
+      const end = stroke.points[stroke.points.length - 1];
+      const headLength = Math.max(16, stroke.size * 3.2);
+      const angle = Math.atan2(end.y - start.y, end.x - start.x);
+
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(end.x, end.y);
+      ctx.lineTo(
+        end.x - headLength * Math.cos(angle - Math.PI / 6),
+        end.y - headLength * Math.sin(angle - Math.PI / 6)
+      );
+      ctx.moveTo(end.x, end.y);
+      ctx.lineTo(
+        end.x - headLength * Math.cos(angle + Math.PI / 6),
+        end.y - headLength * Math.sin(angle + Math.PI / 6)
+      );
+      ctx.stroke();
+    } else if (stroke.tool === 'rect' && stroke.points.length >= 2) {
+      const start = stroke.points[0];
+      const end = stroke.points[stroke.points.length - 1];
+      ctx.strokeRect(start.x, start.y, end.x - start.x, end.y - start.y);
+    } else if (stroke.tool === 'circle' && stroke.points.length >= 2) {
+      const start = stroke.points[0];
+      const end = stroke.points[stroke.points.length - 1];
+      const cx = (start.x + end.x) / 2;
+      const cy = (start.y + end.y) / 2;
+      const rx = Math.abs(end.x - start.x) / 2;
+      const ry = Math.abs(end.y - start.y) / 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Vẽ lớp phủ Lưới ô vuông hoặc Hệ trục tọa độ Oxy
+  const drawOverlay = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+    if (overlayMode === 'none') return;
+
+    ctx.save();
+    const step = 50; // Mỗi ô 50px
+
+    if (overlayMode === 'grid' || overlayMode === 'oxy') {
+      ctx.strokeStyle =
+        overlayMode === 'grid' ? 'rgba(14, 165, 233, 0.28)' : 'rgba(14, 165, 233, 0.2)';
+      ctx.lineWidth = 1;
+
+      const startX = overlayMode === 'oxy' ? oxyOrigin.x % step : 0;
+      const startY = overlayMode === 'oxy' ? oxyOrigin.y % step : 0;
+
+      for (let x = startX; x <= w; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = startY; y <= h; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+    }
+
+    if (overlayMode === 'oxy') {
+      const ox = oxyOrigin.x;
+      const oy = oxyOrigin.y;
+
+      ctx.strokeStyle = '#0284C7';
+      ctx.fillStyle = '#0284C7';
+      ctx.lineWidth = 2.5;
+
+      // Trục hoành Ox
+      ctx.beginPath();
+      ctx.moveTo(0, oy);
+      ctx.lineTo(w, oy);
+      ctx.stroke();
+
+      // Mũi tên Ox
+      ctx.beginPath();
+      ctx.moveTo(w - 4, oy);
+      ctx.lineTo(w - 18, oy - 7);
+      ctx.lineTo(w - 18, oy + 7);
+      ctx.closePath();
+      ctx.fill();
+
+      // Trục tung Oy
+      ctx.beginPath();
+      ctx.moveTo(ox, h);
+      ctx.lineTo(ox, 0);
+      ctx.stroke();
+
+      // Mũi tên Oy
+      ctx.beginPath();
+      ctx.moveTo(ox, 4);
+      ctx.lineTo(ox - 7, 18);
+      ctx.lineTo(ox + 7, 18);
+      ctx.closePath();
+      ctx.fill();
+
+      // Chia vạch số trên trục tọa độ
+      ctx.font = 'bold 14px "IBM Plex Mono", monospace';
+      for (let i = -25; i <= 25; i++) {
+        if (i === 0) continue;
+        const tx = ox + i * step;
+        if (tx > 20 && tx < w - 25) {
+          ctx.beginPath();
+          ctx.moveTo(tx, oy - 5);
+          ctx.lineTo(tx, oy + 5);
+          ctx.stroke();
+          ctx.fillText(String(i), tx - 6, oy + 22);
+        }
+        const ty = oy - i * step;
+        if (ty > 25 && ty < h - 20) {
+          ctx.beginPath();
+          ctx.moveTo(ox - 5, ty);
+          ctx.lineTo(ox + 5, ty);
+          ctx.stroke();
+          ctx.fillText(String(i), ox + 10, ty + 5);
+        }
+      }
+
+      // Nhãn O, x, y và nút tâm kéo di chuyển gốc tọa độ
+      ctx.font = 'bold 20px "IBM Plex Mono", monospace';
+      ctx.fillText('x', w - 26, oy - 14);
+      ctx.fillText('y', ox + 14, 24);
+      ctx.fillText('O', ox - 24, oy + 24);
+
+      // Vòng tròn tâm gốc tọa độ để giáo viên nhận biết có thể kéo thả
+      ctx.beginPath();
+      ctx.arc(ox, oy, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#38BDF8';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+
+  // Vòng lặp kết xuất 60fps cho Bảng tương tác & Con trỏ Laser
+  useEffect(() => {
+    let isMounted = true;
+
+    const renderLoop = () => {
+      if (!isMounted) return;
+      const canvas = canvasRef.current;
+      const container = containerRef.current;
+      if (canvas && container) {
+        if (canvas.width !== container.clientWidth || canvas.height !== container.clientHeight) {
+          canvas.width = container.clientWidth;
+          canvas.height = container.clientHeight;
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (isWhiteboard || loadedImage) {
+            ctx.save();
+            ctx.translate(offset.x, offset.y);
+            ctx.scale(scale, scale);
+            ctx.rotate((rotation * Math.PI) / 180);
+            ctx.translate(-pageWidth / 2, -pageHeight / 2);
+
+            // 1. Vẽ nền bảng trắng hoặc ảnh bài làm đã qua bộ lọc
+            if (isWhiteboard) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+              ctx.shadowBlur = 24;
+              ctx.fillRect(0, 0, pageWidth, pageHeight);
+              ctx.shadowBlur = 0;
+            } else if (loadedImage) {
+              const cached = filteredCanvasCacheRef.current[filterMode];
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+              ctx.shadowBlur = 24;
+              if (cached) {
+                ctx.drawImage(cached, 0, 0, pageWidth, pageHeight);
+              } else {
+                ctx.drawImage(loadedImage, 0, 0, pageWidth, pageHeight);
+              }
+              ctx.shadowBlur = 0;
+            }
+
+            // 2. Vẽ lớp phủ Lưới ô vuông / Hệ trục tọa độ Oxy
+            drawOverlay(ctx, pageWidth, pageHeight);
+
+            // 3. Vẽ toàn bộ các nét bút đã lưu
+            for (const stroke of currentStrokes) {
+              drawSingleStroke(ctx, stroke);
+            }
+
+            // 4. Vẽ nét đang kéo
+            if (draftStroke) {
+              drawSingleStroke(ctx, draftStroke);
+            }
+
+            // 5. Vẽ con trỏ Laser (tự mờ dần và biến mất sau 2 giây)
+            const now = Date.now();
+            laserPointsRef.current = laserPointsRef.current.filter(
+              (pt) => now - pt.timestamp < 2000
+            );
+            const pts = laserPointsRef.current;
+            if (pts.length > 1) {
+              for (let i = 1; i < pts.length; i++) {
+                const age = now - pts[i].timestamp;
+                const alpha = Math.max(0, 1 - age / 2000);
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+                ctx.lineTo(pts[i].x, pts[i].y);
+                ctx.strokeStyle = `rgba(244, 63, 94, ${alpha})`;
+                ctx.lineWidth = 10;
+                ctx.lineCap = 'round';
+                ctx.shadowColor = '#F43F5E';
+                ctx.shadowBlur = 16;
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+                ctx.lineTo(pts[i].x, pts[i].y);
+                ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+                ctx.lineWidth = 3.5;
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+
+            ctx.restore();
+          }
+        }
+      }
+      animFrameRef.current = requestAnimationFrame(renderLoop);
+    };
+
+    animFrameRef.current = requestAnimationFrame(renderLoop);
+    return () => {
+      isMounted = false;
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  }, [
+    isWhiteboard,
+    loadedImage,
+    offset,
+    scale,
+    rotation,
+    pageWidth,
+    pageHeight,
+    filterMode,
+    overlayMode,
+    oxyOrigin,
+    currentStrokes,
+    draftStroke,
+  ]);
+
+  // Xử lý xóa nét khi dùng Tẩy (Eraser)
+  const eraseStrokeAtPoint = (pt: Point) => {
+    const threshold = 18;
+    const remaining = currentStrokes.filter((stroke) => {
+      return !stroke.points.some(
+        (sp) => Math.hypot(sp.x - pt.x, sp.y - pt.y) <= threshold + stroke.size
+      );
+    });
+
+    if (remaining.length !== currentStrokes.length) {
+      setStrokesMap((prev) => ({
+        ...prev,
+        [currentBoardId]: remaining,
+      }));
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isWhiteboard && !loadedImage) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = screenToPageCoords(e.clientX, e.clientY);
+
+    // Kiểm tra xem giáo viên có đang kéo tâm gốc tọa độ Oxy không
+    if (
+      overlayMode === 'oxy' &&
+      Math.hypot(pt.x - oxyOrigin.x, pt.y - oxyOrigin.y) < 26 / Math.max(0.5, scale)
+    ) {
+      setIsDraggingOxy(true);
+      setIsPointerDown(true);
+      return;
+    }
+
+    setIsPointerDown(true);
+
+    if (activeTool === 'pan' || e.button === 1) {
+      setPanStart({ x: e.clientX - offset.x, y: e.clientY - offset.y });
+      return;
+    }
+
+    if (activeTool === 'laser') {
+      laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: Date.now() });
+      return;
+    }
+
+    if (activeTool === 'eraser') {
+      eraseStrokeAtPoint(pt);
+      return;
+    }
+
+    const isHighlighter = activeTool === 'highlighter';
+    const newStroke: AnnotationStroke = {
+      id: `${Date.now()}-${Math.random()}`,
+      tool: activeTool,
+      color: isHighlighter ? '#EAB308' : strokeColor,
+      size: isHighlighter ? strokeSize * 3.5 : strokeSize,
+      opacity: isHighlighter ? 0.4 : 1,
+      points: [pt],
+    };
+    setDraftStroke(newStroke);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isWhiteboard && !loadedImage) return;
+    const pt = screenToPageCoords(e.clientX, e.clientY);
+
+    if (isDraggingOxy && isPointerDown) {
+      setOxyOrigin({
+        x: Math.max(20, Math.min(pageWidth - 20, pt.x)),
+        y: Math.max(20, Math.min(pageHeight - 20, pt.y)),
+      });
+      return;
+    }
+
+    if (activeTool === 'laser' && isPointerDown) {
+      laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: Date.now() });
+      return;
+    }
+
+    if (!isPointerDown) return;
+
+    if (activeTool === 'pan') {
+      setOffset({
+        x: e.clientX - panStart.x,
+        y: e.clientY - panStart.y,
+      });
+      return;
+    }
+
+    if (activeTool === 'eraser') {
+      eraseStrokeAtPoint(pt);
+      return;
+    }
+
+    if (draftStroke) {
+      if (draftStroke.tool === 'pen' || draftStroke.tool === 'highlighter') {
+        setDraftStroke({
+          ...draftStroke,
+          points: [...draftStroke.points, pt],
+        });
+      } else {
+        setDraftStroke({
+          ...draftStroke,
+          points: [draftStroke.points[0], pt],
+        });
+      }
+    }
+  };
+
+  const handlePointerUp = () => {
+    setIsPointerDown(false);
+    setIsDraggingOxy(false);
+
+    if (draftStroke) {
+      setStrokesMap((prev) => ({
+        ...prev,
+        [currentBoardId]: [...(prev[currentBoardId] || []), draftStroke],
+      }));
+      setRedoMap((prev) => ({
+        ...prev,
+        [currentBoardId]: [],
+      }));
+      setDraftStroke(null);
+    }
+  };
+
+  // Cuộn chuột để thu phóng mượt mà quanh tâm con trỏ
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!isWhiteboard && !loadedImage) return;
+    e.preventDefault();
+    const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.max(0.25, Math.min(4.5, scale * zoomFactor));
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    setOffset({
+      x: mouseX - ((mouseX - offset.x) / scale) * nextScale,
+      y: mouseY - ((mouseY - offset.y) / scale) * nextScale,
+    });
+    setScale(nextScale);
+  };
+
+  const handleUndo = () => {
+    if (currentStrokes.length === 0) return;
+    const last = currentStrokes[currentStrokes.length - 1];
+    setStrokesMap((prev) => ({
+      ...prev,
+      [currentBoardId]: currentStrokes.slice(0, -1),
+    }));
+    setRedoMap((prev) => ({
+      ...prev,
+      [currentBoardId]: [...currentRedo, last],
+    }));
+  };
+
+  const handleRedo = () => {
+    if (currentRedo.length === 0) return;
+    const next = currentRedo[currentRedo.length - 1];
+    setRedoMap((prev) => ({
+      ...prev,
+      [currentBoardId]: currentRedo.slice(0, -1),
+    }));
+    setStrokesMap((prev) => ({
+      ...prev,
+      [currentBoardId]: [...currentStrokes, next],
+    }));
+  };
+
+  const handleClearStrokes = () => {
+    if (currentStrokes.length === 0) return;
+    setStrokesMap((prev) => ({
+      ...prev,
+      [currentBoardId]: [],
+    }));
+    setRedoMap((prev) => ({
+      ...prev,
+      [currentBoardId]: [],
+    }));
+  };
+
+  const handleRotate = (delta: number) => {
+    const nextRot = (rotation + delta + 360) % 360;
+    setRotation(nextRot);
+    fitToScreen(pageWidth, pageHeight, nextRot);
+  };
+
+  // Xuất bài đã chữa ra file .png sắc nét (gộp xoay + bộ lọc màu + lớp phủ + nét bút giáo viên)
+  const handleExportAnnotatedPNG = () => {
+    if (!isWhiteboard && !loadedImage) return;
+
+    const isSideways = rotation % 180 !== 0;
+    const outW = isSideways ? pageHeight : pageWidth;
+    const outH = isSideways ? pageWidth : pageHeight;
+
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = outW;
+    exportCanvas.height = outH;
+    const ctx = exportCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.translate(outW / 2, outH / 2);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.translate(-pageWidth / 2, -pageHeight / 2);
+
+    if (isWhiteboard) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, pageWidth, pageHeight);
+    } else if (loadedImage) {
+      const cached = filteredCanvasCacheRef.current[filterMode];
+      if (cached) {
+        ctx.drawImage(cached, 0, 0, pageWidth, pageHeight);
+      } else {
+        ctx.drawImage(loadedImage, 0, 0, pageWidth, pageHeight);
+      }
+    }
+
+    drawOverlay(ctx, pageWidth, pageHeight);
+    for (const stroke of currentStrokes) {
+      drawSingleStroke(ctx, stroke);
+    }
+    ctx.restore();
+
+    const dataUrl = exportCanvas.toDataURL('image/png');
+    const link = document.createElement('a');
+    const cleanGroupName = isWhiteboard
+      ? 'Bang-Trang-Giao-Vien'
+      : (submission?.groupName || 'Bai-Lam').replace(/\s+/g, '-');
+    link.download = `Da-Chua_${cleanGroupName}_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '-')}.png`;
+    link.href = dataUrl;
+    link.click();
+  };
+
+  return (
+    <div className="flex flex-col h-full w-full bg-slate-950 overflow-hidden select-none">
+      {/* Thanh công cụ Bảng tương tác phía trên */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
+        {/* Nhóm 1: Tên bài đang chiếu & Bộ lọc màu 1 chạm */}
+        <div className="flex flex-wrap items-center gap-2">
+          {boardTitle && (
+            <div className="flex items-center gap-2 pr-2 border-r border-slate-800">
+              <span className="text-xs font-bold text-sky-400 truncate max-w-[180px]">
+                {boardTitle}
+              </span>
+            </div>
+          )}
+
+          {!isWhiteboard && (
+            <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+              <button
+                onClick={() => setFilterMode('original')}
+                title="Ảnh gốc: Giữ nguyên 100% màu sắc vật thể, mẫu vật, hình vẽ"
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === 'original'
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Ảnh gốc</span>
+              </button>
+              <button
+                onClick={() => setFilterMode('magic')}
+                title="Tài liệu giữ màu (Mặc định): Khử bóng mờ, làm trắng giấy, giữ nguyên màu mực & vật thể"
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === 'magic'
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <SunMedium className="w-3.5 h-3.5" />
+                <span>Giữ màu rõ nét</span>
+              </button>
+              <button
+                onClick={() => setFilterMode('bw')}
+                title="Trắng đen tương phản cao: Dành cho bài viết bút chì mờ"
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === 'bw'
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Contrast className="w-3.5 h-3.5" />
+                <span>Trắng đen</span>
+              </button>
+            </div>
+          )}
+
+          {/* Xoay ảnh & Thu phóng */}
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+            {!isWhiteboard && (
+              <>
+                <button
+                  onClick={() => handleRotate(-90)}
+                  title="Xoay trái 90°"
+                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => handleRotate(90)}
+                  title="Xoay phải 90°"
+                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => setScale((s) => Math.max(0.25, s * 0.85))}
+              title="Thu nhỏ (-)"
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <span className="px-1.5 font-mono text-xs font-bold text-slate-300 tabular-nums">
+              {Math.round(scale * 100)}%
+            </span>
+            <button
+              onClick={() => setScale((s) => Math.min(4.5, s * 1.15))}
+              title="Phóng to (+)"
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => fitToScreen()}
+              title="Vừa màn hình (Reset View)"
+              className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+              <span>Vừa khung</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Nhóm 2: Lớp phủ toán học & Lưu ảnh đã chữa */}
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+            <button
+              onClick={() => setOverlayMode((m) => (m === 'grid' ? 'none' : 'grid'))}
+              title="Bật/Tắt Lưới ô vuông"
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                overlayMode === 'grid'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Grid className="w-3.5 h-3.5" />
+              <span>Lưới ô</span>
+            </button>
+            <button
+              onClick={() => setOverlayMode((m) => (m === 'oxy' ? 'none' : 'oxy'))}
+              title="Bật/Tắt Hệ trục tọa độ Oxy (có thể kéo tâm O đè lên bài học sinh)"
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                overlayMode === 'oxy'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Axis3d className="w-3.5 h-3.5" />
+              <span>Trục Oxy</span>
+            </button>
+          </div>
+
+          <button
+            onClick={handleExportAnnotatedPNG}
+            disabled={!isWhiteboard && !loadedImage}
+            title="Gộp ảnh bài làm cùng toàn bộ nét bút sửa bài của giáo viên và tải về máy (.png)"
+            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            <span>Lưu ảnh đã chữa</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Vùng Canvas chính */}
+      <div ref={containerRef} className="relative flex-1 w-full h-full overflow-hidden bg-slate-950">
+        {!isWhiteboard && !submission ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center">
+            <div className="w-full max-w-lg rounded-3xl border border-slate-800/90 bg-slate-900/70 p-8 shadow-2xl">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
+                <ImageIcon className="w-7 h-7" />
+              </div>
+              <h3 className="mt-4 text-xl font-bold text-white">
+                Chưa có bài làm nào đang chọn trên bảng
+              </h3>
+              <p className="mt-2 text-sm text-slate-400 leading-relaxed">
+                Hãy mở mã QR cho học sinh quét nộp bài từ điện thoại, chọn một bài nộp ở danh sách bên trái, hoặc nạp bài mẫu để trải nghiệm ngay bộ công cụ chấm chữa bài.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                {onOpenQR && (
+                  <button
+                    onClick={onOpenQR}
+                    className="rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-500 transition-colors cursor-pointer"
+                  >
+                    Hiển thị Mã QR lớp học
+                  </button>
+                )}
+                {onLoadSample && (
+                  <>
+                    <button
+                      onClick={() => onLoadSample('math')}
+                      className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                    >
+                      + Bài mẫu Hình học
+                    </button>
+                    <button
+                      onClick={() => onLoadSample('science')}
+                      className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                    >
+                      + Bài mẫu Sinh/Hóa
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onWheel={handleWheel}
+            className={`w-full h-full touch-none ${
+              activeTool === 'pan'
+                ? isPointerDown
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : 'cursor-crosshair'
+            }`}
+          />
+        )}
+
+        {/* Chỉ dẫn nhanh khi bật trục tọa độ Oxy */}
+        {overlayMode === 'oxy' && (isWhiteboard || submission) && (
+          <div className="pointer-events-none absolute top-3 left-3 rounded-xl bg-slate-900/90 border border-sky-500/40 px-3 py-1.5 text-xs text-sky-300 shadow-lg">
+            Mẹo: Kéo chấm tròn xanh tại gốc <strong>O(0,0)</strong> để đặt trùng lên hình vẽ của học sinh
+          </div>
+        )}
+      </div>
+
+      {/* Thanh công cụ vẽ và chú thích dưới đáy bảng */}
+      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 shrink-0">
+        {/* Các công cụ vẽ chính */}
+        <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+          <button
+            onClick={() => setActiveTool('pan')}
+            title="Kéo di chuyển bảng (Pan)"
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              activeTool === 'pan'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Hand className="w-4 h-4" />
+            <span>Kéo bảng</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTool('pen')}
+            title="Bút vẽ tự do (Pen) — Khoanh lỗi sai, viết lời phê"
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              activeTool === 'pen'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Pen className="w-4 h-4" />
+            <span>Bút viết</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTool('highlighter')}
+            title="Bút dạ quang (Highlighter) — Tô nổi bật ý chính (bán trong suốt)"
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              activeTool === 'highlighter'
+                ? 'bg-amber-500 text-slate-950 font-bold'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Highlighter className="w-4 h-4" />
+            <span>Dạ quang</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTool('laser')}
+            title="Con trỏ Laser — Tạo vệt sáng đỏ theo chuột và tự biến mất sau 2 giây"
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              activeTool === 'laser'
+                ? 'bg-rose-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Laser</span>
+          </button>
+
+          {/* Hình học cơ bản */}
+          <button
+            onClick={() => setActiveTool('line')}
+            title="Vẽ đường thẳng"
+            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+              activeTool === 'line'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => setActiveTool('arrow')}
+            title="Vẽ mũi tên chỉ dẫn"
+            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+              activeTool === 'arrow'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <MoveUpRight className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => setActiveTool('circle')}
+            title="Vẽ hình tròn / Elip"
+            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+              activeTool === 'circle'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Circle className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => setActiveTool('rect')}
+            title="Vẽ hình chữ nhật"
+            className={`rounded-xl p-2 transition-colors cursor-pointer ${
+              activeTool === 'rect'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Square className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => setActiveTool('eraser')}
+            title="Tẩy nét vẽ (Eraser)"
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              activeTool === 'eraser'
+                ? 'bg-rose-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Eraser className="w-4 h-4" />
+            <span>Tẩy</span>
+          </button>
+        </div>
+
+        {/* Chọn Màu mực */}
+        <div className="flex items-center gap-1.5 rounded-2xl bg-slate-950 px-2.5 py-1.5 border border-slate-800">
+          {COLORS.map((c) => (
+            <button
+              key={c.value}
+              onClick={() => {
+                setStrokeColor(c.value);
+                if (activeTool === 'pan' || activeTool === 'eraser' || activeTool === 'laser') {
+                  setActiveTool('pen');
+                }
+              }}
+              title={c.name}
+              style={{ backgroundColor: c.value }}
+              className={`h-6 w-6 rounded-full border transition-transform cursor-pointer ${
+                strokeColor === c.value && activeTool !== 'highlighter'
+                  ? 'scale-125 ring-2 ring-sky-400 border-white'
+                  : 'border-slate-600 opacity-80 hover:opacity-100'
+              }`}
+            />
+          ))}
+        </div>
+
+        {/* Chọn Kích thước nét (Mảnh, Vừa, Đậm) */}
+        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+          {SIZES.map((sz) => (
+            <button
+              key={sz.value}
+              onClick={() => setStrokeSize(sz.value)}
+              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                strokeSize === sz.value
+                  ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {sz.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Hoàn tác, Làm lại, Xóa toàn bộ nét vẽ */}
+        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+          <button
+            onClick={handleUndo}
+            disabled={currentStrokes.length === 0}
+            title="Hoàn tác (Undo)"
+            className="rounded-xl p-2 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={currentRedo.length === 0}
+            title="Làm lại (Redo)"
+            className="rounded-xl p-2 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+          <button
+            onClick={handleClearStrokes}
+            disabled={currentStrokes.length === 0}
+            title="Xóa toàn bộ nét vẽ trên bài hiện tại"
+            className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 disabled:opacity-35 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Xóa nét</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

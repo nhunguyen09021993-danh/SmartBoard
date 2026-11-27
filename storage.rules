@@ -1,0 +1,20 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules cho EduCam & SmartBoard
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /submissions/{roomId}/{fileName} {
+      // Cho phép đọc ảnh bài làm trong lớp học
+      allow read: if roomId.size() >= 4 && roomId.size() <= 12;
+      
+      // Cho phép học sinh tải lên ảnh JPEG đã nén (< 2MB) không cần đăng nhập
+      allow create: if roomId.size() >= 4
+                    && roomId.size() <= 12
+                    && request.resource.size < 2 * 1024 * 1024
+                    && request.resource.contentType.matches('image/.*');
+                    
+      // Cho phép tự động dọn dẹp sau 24h hoặc giáo viên dọn phòng
+      allow delete: if roomId.size() >= 4 && roomId.size() <= 12;
+    }
+  }
+}

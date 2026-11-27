@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "Submission": {
+      "title": "Submission",
+      "description": "Student group submission containing compressed artwork/worksheet photo and group details.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric classroom session code.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Name of the student group or student.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "members": {
+          "type": "string",
+          "description": "Optional list of group members or notes.",
+          "maxLength": 300
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Compressed image URL or base64 data URI.",
+          "minLength": 10,
+          "maxLength": 950000
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Firebase Storage object path if uploaded to bucket, or empty string if inline.",
+          "maxLength": 300
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds for 24-hour auto-cleanup query."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the submission was created."
+        }
+      },
+      "required": ["roomId", "groupName", "members", "imageUrl", "storagePath", "createdAtMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/submissions/{submissionId}": {
+      "schema": {
+        "$ref": "#/entities/Submission"
+      },
+      "description": "Stores real-time student worksheet submissions for classroom projection."
+    }
+  }
+}

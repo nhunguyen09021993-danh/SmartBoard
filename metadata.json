@@ -1,0 +1,6 @@
+{
+  "name": "EduCam & SmartBoard",
+  "description": "Máy chiếu vật thể kết hợp Bảng tương tác thông minh thời gian thực cho lớp học hiện đại.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

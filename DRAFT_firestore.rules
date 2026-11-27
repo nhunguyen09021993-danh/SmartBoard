@@ -1,0 +1,54 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['roomId', 'groupName', 'members', 'imageUrl', 'storagePath', 'createdAtMs', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'groupName', 'members', 'imageUrl', 'storagePath', 'createdAtMs', 'createdAt'])
+        && data.roomId is string
+        && data.roomId.size() >= 4
+        && data.roomId.size() <= 12
+        && data.roomId.matches('^[A-Z0-9]+$')
+        && data.groupName is string
+        && data.groupName.size() >= 1
+        && data.groupName.size() <= 80
+        && data.members is string
+        && data.members.size() <= 300
+        && data.imageUrl is string
+        && data.imageUrl.size() >= 10
+        && data.imageUrl.size() <= 950000
+        && data.storagePath is string
+        && data.storagePath.size() <= 300
+        && (data.createdAtMs is int || data.createdAtMs is float)
+        && data.createdAtMs > 0
+        && data.createdAt == request.time;
+    }
+
+    match /submissions/{submissionId} {
+      // Classroom sessions are frictionless (no student login required per spec).
+      // Allow get and list when matching roomId orcreatedAtMs queries.
+      allow get: if isValidId(submissionId) && existing().roomId.size() >= 4;
+      allow list: if existing().roomId.size() >= 4 || existing().createdAtMs >= 0;
+      allow create: if isValidId(submissionId) && isValidSubmission(incoming());
+      allow update: if false;
+      allow delete: if isValidId(submissionId) && existing().roomId.size() >= 4;
+    }
+  }
+}
