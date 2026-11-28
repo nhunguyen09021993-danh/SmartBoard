@@ -30,8 +30,8 @@ import {
   Maximize2,
   Minimize2,
   Smartphone,
+  Tablet,
   Lock,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   db,
@@ -45,7 +45,7 @@ import {
 } from '../firebase';
 import { supabase, isSupabaseConfigured } from '../supabase';
 import { QRCodeModal } from '../components/QRCodeModal';
-import { TeacherRemoteModal } from '../components/TeacherRemoteModal';
+import { TeacherRemoteModal, RemoteDeviceType } from '../components/TeacherRemoteModal';
 import { InteractiveBoard, SharedBoardItemState } from '../components/InteractiveBoard';
 import { PWAInstallButton, OfflineIndicator } from '../components/PWAInstallButton';
 import { generateSampleStudentWorksheet } from '../utils/imageCompression';
@@ -91,6 +91,34 @@ export const TeacherView: React.FC = () => {
   const urlRoom = searchParams.get('room');
   const urlPass = (searchParams.get('pass') || '').trim().toUpperCase();
   const isRemoteMode = searchParams.get('remote') === '1';
+  const urlDeviceParam = searchParams.get('device');
+
+  const [remoteDeviceType, setRemoteDeviceType] = useState<RemoteDeviceType>(() => {
+    if (urlDeviceParam === 'ipad') return 'ipad';
+    if (urlDeviceParam === 'phone') return 'phone';
+    if (typeof window !== 'undefined' && window.innerWidth >= 700 && window.innerWidth <= 1180) {
+      return 'ipad';
+    }
+    return 'phone';
+  });
+
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 768);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const activeDeviceMode: 'desktop' | 'phone' | 'ipad' = isRemoteMode
+    ? remoteDeviceType
+    : isMobileViewport
+    ? 'phone'
+    : 'desktop';
 
   const clientIdRef = useRef<string>(
     `client_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`
@@ -106,7 +134,9 @@ export const TeacherView: React.FC = () => {
   const [selectedPrimaryId, setSelectedPrimaryId] = useState<string | null>(null);
   const [selectedSecondaryId, setSelectedSecondaryId] = useState<string | null>(null);
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(!isRemoteMode);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(
+    () => !isRemoteMode && (typeof window !== 'undefined' ? window.innerWidth >= 768 : true)
+  );
   const [isQRExpanded, setIsQRExpanded] = useState<boolean>(false);
   const [isTeacherModalOpen, setIsTeacherModalOpen] = useState<boolean>(false);
   const [isProjectingBoard, setIsProjectingBoard] = useState<boolean>(false);
@@ -601,11 +631,17 @@ export const TeacherView: React.FC = () => {
   const handleSelectPrimarySubmission = (id: string) => {
     setSelectedPrimaryId(id);
     pushRoomSessionState({ nextPrimaryId: id });
+    if (activeDeviceMode === 'phone') {
+      setIsSidebarOpen(false);
+    }
   };
 
   const handleSelectSecondarySubmission = (id: string) => {
     setSelectedSecondaryId(id);
     pushRoomSessionState({ nextSecondaryId: id });
+    if (activeDeviceMode === 'phone') {
+      setIsSidebarOpen(false);
+    }
   };
 
   const handleSyncBoardState = useCallback(
@@ -761,7 +797,7 @@ export const TeacherView: React.FC = () => {
 
   if (isRemoteMode && !isRemoteUnlocked) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="w-full max-w-md rounded-3xl border border-amber-500/40 bg-slate-900 p-6 sm:p-8 shadow-2xl text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400">
             <Lock className="w-7 h-7" />
@@ -770,10 +806,38 @@ export const TeacherView: React.FC = () => {
             Xác thực Điều khiển Giáo viên
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-slate-400">
-            Nhập Passcode của phòng <strong className="font-mono text-sky-400">{roomId}</strong> để điều khiển và chấm chữa bài từ điện thoại
+            Nhập Passcode của phòng <strong className="font-mono text-sky-400">{roomId}</strong> để điều khiển và chấm chữa bài từ {remoteDeviceType === 'ipad' ? 'iPad / Máy tính bảng' : 'Điện thoại'}
           </p>
 
-          <form onSubmit={handleVerifyRemotePasscode} className="mt-6 space-y-4">
+          {/* Bộ chọn loại thiết bị ngay tại màn hình mở khóa */}
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setRemoteDeviceType('phone')}
+              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-bold transition-all cursor-pointer ${
+                remoteDeviceType === 'phone'
+                  ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span>Điện thoại</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRemoteDeviceType('ipad')}
+              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-bold transition-all cursor-pointer ${
+                remoteDeviceType === 'ipad'
+                  ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                  : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Tablet className="w-4 h-4 shrink-0" />
+              <span>iPad / Tablet</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleVerifyRemotePasscode} className="mt-5 space-y-4">
             <input
               type="text"
               value={enteredPasscodeInput}
@@ -787,7 +851,7 @@ export const TeacherView: React.FC = () => {
               type="submit"
               className="w-full rounded-2xl bg-amber-500 py-3.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
             >
-              Mở Bảng điều khiển Giáo viên
+              Mở Bảng điều khiển ({remoteDeviceType === 'ipad' ? 'Chế độ iPad' : 'Chế độ Điện thoại'})
             </button>
           </form>
 
@@ -819,93 +883,124 @@ export const TeacherView: React.FC = () => {
     }
   };
 
+  const isPhoneLayout = activeDeviceMode === 'phone';
+  const isIpadLayout = activeDeviceMode === 'ipad';
+
   return (
-    <div className="flex flex-col h-screen w-screen bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="flex flex-col h-[100dvh] w-screen bg-slate-950 text-slate-100 overflow-hidden select-none">
       {!isProjectingBoard && (
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2 shrink-0">
-          <div className="flex items-center gap-2.5">
+        <header className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-2.5 sm:px-3 py-1.5 sm:py-2 shrink-0 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => setIsSidebarOpen((v) => !v)}
               title={isSidebarOpen ? 'Thu gọn danh sách bài nộp' : 'Mở danh sách bài nộp'}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {isSidebarOpen ? (
-                <PanelLeftClose className="w-4 h-4 text-sky-400" />
+                <PanelLeftClose className="w-4 h-4 text-sky-400 shrink-0" />
               ) : (
-                <PanelLeftOpen className="w-4 h-4 text-sky-400" />
+                <PanelLeftOpen className="w-4 h-4 text-sky-400 shrink-0" />
               )}
               <span>Bài nộp ({submissions.length})</span>
             </button>
 
-            <div className="hidden sm:flex items-center gap-2">
-              <Presentation className="w-5 h-5 text-sky-400 shrink-0" />
-              <span className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
-                SmartBoard
-              </span>
-            </div>
+            {!isPhoneLayout && (
+              <div className="hidden md:flex items-center gap-2 shrink-0">
+                <Presentation className="w-5 h-5 text-sky-400 shrink-0" />
+                <span className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
+                  SmartBoard
+                </span>
+              </div>
+            )}
 
             {isRemoteMode && (
-              <span className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-500/40 px-2 py-1 text-[11px] font-bold text-amber-300">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Điện thoại GV</span>
-              </span>
+              <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-0.5 border border-amber-500/40 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRemoteDeviceType('phone')}
+                  title="Giao diện tối ưu cho Điện thoại (thanh công cụ gọn, ngăn bài nộp trượt)"
+                  className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    remoteDeviceType === 'phone'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  <span>Điện thoại</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRemoteDeviceType('ipad')}
+                  title="Giao diện tối ưu cho iPad / Máy tính bảng (nút cảm ứng lớn, chia đôi bảng)"
+                  className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    remoteDeviceType === 'ipad'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Tablet className="w-3.5 h-3.5 shrink-0" />
+                  <span>iPad</span>
+                </button>
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800 shrink-0">
             <button
               onClick={() => handleSelectLayoutMode('single')}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 layoutMode === 'single'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Square className="w-3.5 h-3.5" />
-              <span>1 Màn hình</span>
+              <Square className="w-3.5 h-3.5 shrink-0" />
+              <span>{isPhoneLayout ? '1 Bảng' : '1 Màn hình'}</span>
             </button>
             <button
               onClick={() => handleSelectLayoutMode('split-compare')}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 layoutMode === 'split-compare'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Columns className="w-3.5 h-3.5" />
-              <span>So sánh 2 nhóm</span>
+              <Columns className="w-3.5 h-3.5 shrink-0" />
+              <span>{isPhoneLayout ? '2 Nhóm' : 'So sánh 2 nhóm'}</span>
             </button>
             <button
               onClick={() => handleSelectLayoutMode('split-whiteboard')}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 layoutMode === 'split-whiteboard'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Bài làm + Bảng trắng</span>
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>{isPhoneLayout ? '+Bảng trắng' : 'Bài làm + Bảng trắng'}</span>
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               onClick={handleToggleProjectBoard}
               title="Chiếu màn hình: Ẩn các thanh phụ để phóng tối đa vùng bảng chiếu giúp học sinh quan sát rõ nhất"
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>Chiếu màn hình</span>
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{isPhoneLayout ? 'Chiếu' : 'Chiếu màn hình'}</span>
             </button>
 
-            <button
-              onClick={() => setIsTeacherModalOpen(true)}
-              title="Mở mã QR & Passcode dành riêng cho Giáo viên để cầm điện thoại điều khiển và sửa bài từ xa"
-              className="flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Giáo viên</span>
-            </button>
+            {!isRemoteMode && (
+              <button
+                onClick={() => setIsTeacherModalOpen(true)}
+                title="Mở mã QR & Passcode dành riêng cho Giáo viên (Chọn Điện thoại hoặc iPad)"
+                className="flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>Giáo viên</span>
+              </button>
+            )}
 
             <QRCodeModal
               roomId={roomId}
@@ -918,28 +1013,30 @@ export const TeacherView: React.FC = () => {
               onClick={() => setShowClearConfirm(true)}
               disabled={submissions.length === 0}
               title="Xóa ngay toàn bộ ảnh và dữ liệu của phòng học hiện tại"
-              className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-600 hover:text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-600 hover:text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden xl:inline">Dọn sạch phòng</span>
             </button>
 
-            <PWAInstallButton />
+            {!isPhoneLayout && <PWAInstallButton />}
           </div>
         </header>
       )}
 
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {isProjectingBoard && (
-          <div className="fixed top-2 right-44 z-40 flex items-center gap-1.5">
-            <button
-              onClick={() => setIsTeacherModalOpen(true)}
-              title="Mở mã QR điều khiển từ điện thoại Giáo viên"
-              className="flex items-center gap-1 rounded-xl border border-amber-500/40 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 shadow-lg cursor-pointer"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Giáo viên</span>
-            </button>
+          <div className="fixed top-2 right-2 sm:right-44 z-40 flex items-center gap-1.5">
+            {!isRemoteMode && (
+              <button
+                onClick={() => setIsTeacherModalOpen(true)}
+                title="Mở mã QR điều khiển từ Điện thoại hoặc iPad Giáo viên"
+                className="flex items-center gap-1 rounded-xl border border-amber-500/40 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-slate-950 shadow-lg cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Giáo viên</span>
+              </button>
+            )}
             <button
               onClick={handleToggleProjectBoard}
               title="Thoát chế độ Chiếu màn hình (Esc)"
@@ -951,8 +1048,24 @@ export const TeacherView: React.FC = () => {
           </div>
         )}
 
+        {/* Lớp nền mờ khi mở danh sách bài nộp trên Điện thoại để không làm hẹp bảng vẽ */}
+        {isSidebarOpen && !isProjectingBoard && isPhoneLayout && (
+          <div
+            onClick={() => setIsSidebarOpen(false)}
+            className="absolute inset-0 z-20 bg-slate-950/70 backdrop-blur-xs"
+          />
+        )}
+
         {isSidebarOpen && !isProjectingBoard && (
-          <aside className="flex flex-col w-72 border-r border-slate-800 bg-slate-900/80 shrink-0">
+          <aside
+            className={`flex flex-col border-r border-slate-800 bg-slate-900/95 shrink-0 ${
+              isPhoneLayout
+                ? 'absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] shadow-2xl'
+                : isIpadLayout
+                ? 'w-64'
+                : 'w-72'
+            }`}
+          >
             <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
               <div>
                 <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
@@ -962,14 +1075,24 @@ export const TeacherView: React.FC = () => {
                   Chạm vào bài để chiếu lên Tivi & sửa bài
                 </p>
               </div>
-              <button
-                onClick={() => handleCreateSampleSubmission('math')}
-                title="Thêm bài mẫu để thử bảng"
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-slate-700 cursor-pointer"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" />
-                <span>+Mẫu</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => handleCreateSampleSubmission('math')}
+                  title="Thêm bài mẫu để thử bảng"
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-slate-700 cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>+Mẫu</span>
+                </button>
+                {isPhoneLayout && (
+                  <button
+                    onClick={() => setIsSidebarOpen(false)}
+                    className="rounded-lg border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {submissions.length === 0 ? (
@@ -1021,7 +1144,7 @@ export const TeacherView: React.FC = () => {
                         <button
                           onClick={(e) => handleDeleteSingleSubmission(e, item)}
                           title="Xóa bài nộp này"
-                          className="opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 rounded-lg bg-slate-950/85 p-1.5 text-rose-400 hover:bg-rose-600 hover:text-white transition-opacity cursor-pointer"
+                          className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 absolute top-1.5 right-1.5 rounded-lg bg-slate-950/85 p-1.5 text-rose-400 hover:bg-rose-600 hover:text-white transition-opacity cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1093,12 +1216,13 @@ export const TeacherView: React.FC = () => {
                   primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
                 }
                 onSyncState={handleSyncBoardState}
+                deviceMode={activeDeviceMode}
               />
             </div>
           )}
 
           {layoutMode === 'split-compare' && (
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-x divide-slate-800 h-full min-w-0">
+            <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-800 h-full min-w-0">
               <div className="h-full min-w-0 overflow-hidden">
                 <InteractiveBoard
                   submission={primarySubmission}
@@ -1113,6 +1237,7 @@ export const TeacherView: React.FC = () => {
                     primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
                   }
                   onSyncState={handleSyncBoardState}
+                  deviceMode={activeDeviceMode}
                 />
               </div>
               <div className="h-full min-w-0 overflow-hidden">
@@ -1129,13 +1254,14 @@ export const TeacherView: React.FC = () => {
                     secondarySubmission ? sharedBoardsMap[secondarySubmission.id] : undefined
                   }
                   onSyncState={handleSyncBoardState}
+                  deviceMode={activeDeviceMode}
                 />
               </div>
             </div>
           )}
 
           {layoutMode === 'split-whiteboard' && (
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-x divide-slate-800 h-full min-w-0">
+            <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-800 h-full min-w-0">
               <div className="h-full min-w-0 overflow-hidden">
                 <InteractiveBoard
                   submission={primarySubmission}
@@ -1150,6 +1276,7 @@ export const TeacherView: React.FC = () => {
                     primarySubmission ? sharedBoardsMap[primarySubmission.id] : undefined
                   }
                   onSyncState={handleSyncBoardState}
+                  deviceMode={activeDeviceMode}
                 />
               </div>
               <div className="h-full min-w-0 overflow-hidden">
@@ -1159,6 +1286,7 @@ export const TeacherView: React.FC = () => {
                   boardTitle="Bảng trắng Giáo viên (Lời giải chuẩn)"
                   sharedState={sharedBoardsMap['whiteboard-main']}
                   onSyncState={handleSyncBoardState}
+                  deviceMode={activeDeviceMode}
                 />
               </div>
             </div>
@@ -1166,7 +1294,7 @@ export const TeacherView: React.FC = () => {
         </main>
       </div>
 
-      {!isProjectingBoard && (
+      {!isProjectingBoard && !isPhoneLayout && (
         <footer className="flex items-center justify-between border-t border-slate-800/80 bg-slate-900 px-4 py-1.5 text-xs text-slate-400 shrink-0">
           <span className="truncate">
             Dữ liệu bài làm được lưu tự động trong 24 giờ để giáo viên tải về, sau đó hệ thống tự động xóa.

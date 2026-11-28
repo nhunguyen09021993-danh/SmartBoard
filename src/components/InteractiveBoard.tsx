@@ -82,6 +82,7 @@ interface InteractiveBoardProps {
   onLoadSample?: (type: 'math' | 'science') => void;
   sharedState?: SharedBoardItemState;
   onSyncState?: (boardKey: string, nextState: SharedBoardItemState) => void;
+  deviceMode?: 'desktop' | 'phone' | 'ipad';
 }
 
 const COLORS = [
@@ -106,7 +107,10 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   onLoadSample,
   sharedState,
   onSyncState,
+  deviceMode = 'desktop',
 }) => {
+  const isPhone = deviceMode === 'phone';
+  const isIpad = deviceMode === 'ipad';
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -1034,72 +1038,76 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
 
   return (
     <div className="flex flex-col h-full w-full bg-slate-950 overflow-hidden select-none">
-      {/* Thanh công cụ Bảng tương tác phía trên */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          {boardTitle && (
-            <div className="flex items-center gap-2 pr-2 border-r border-slate-800">
-              <span className="text-xs font-bold text-sky-400 truncate max-w-[180px]">
+      {/* Thanh công cụ Bảng tương tác phía trên — Tự động cuộn ngang mượt mà trên Điện thoại/iPad để không mất nút */}
+      <div
+        className={`flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 shrink-0 overflow-x-auto no-scrollbar ${
+          isPhone ? 'px-2 py-1.5' : isIpad ? 'px-3 py-2' : 'flex-wrap px-3 py-2'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 shrink-0">
+          {boardTitle && !isPhone && (
+            <div className="flex items-center gap-2 pr-2 border-r border-slate-800 shrink-0">
+              <span className="text-xs font-bold text-sky-400 truncate max-w-[140px]">
                 {boardTitle}
               </span>
             </div>
           )}
 
           {!isWhiteboard && (
-            <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+            <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800 shrink-0">
               <button
                 onClick={() => handleSelectFilter('original')}
                 title="Ảnh gốc: Giữ nguyên 100% màu sắc vật thể, mẫu vật, hình vẽ"
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   filterMode === 'original'
                     ? 'bg-sky-600 text-white shadow-xs'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>Ảnh gốc</span>
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>{isPhone ? 'Gốc' : 'Ảnh gốc'}</span>
               </button>
               <button
                 onClick={() => handleSelectFilter('magic')}
                 title="Tài liệu giữ màu (Mặc định): Khử bóng mờ, làm trắng giấy, giữ nguyên màu mực & vật thể"
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   filterMode === 'magic'
                     ? 'bg-sky-600 text-white shadow-xs'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <SunMedium className="w-3.5 h-3.5" />
-                <span>Giữ màu rõ nét</span>
+                <SunMedium className="w-3.5 h-3.5 shrink-0" />
+                <span>{isPhone ? 'Rõ nét' : 'Giữ màu rõ nét'}</span>
               </button>
               <button
                 onClick={() => handleSelectFilter('bw')}
                 title="Trắng đen tương phản cao: Dành cho bài viết bút chì mờ"
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   filterMode === 'bw'
                     ? 'bg-sky-600 text-white shadow-xs'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Contrast className="w-3.5 h-3.5" />
-                <span>Trắng đen</span>
+                <Contrast className="w-3.5 h-3.5 shrink-0" />
+                <span>{isPhone ? 'Đen trắng' : 'Trắng đen'}</span>
               </button>
             </div>
           )}
 
-          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800 shrink-0">
             {!isWhiteboard && (
               <>
                 <button
                   onClick={() => handleRotate(-90)}
                   title="Xoay trái 90°"
-                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => handleRotate(90)}
                   title="Xoay phải 90°"
-                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
                 >
                   <RotateCw className="w-4 h-4" />
                 </button>
@@ -1108,56 +1116,56 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             <button
               onClick={() => handleZoomStep(0.85)}
               title="Thu nhỏ (-)"
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
             >
               <ZoomOut className="w-4 h-4" />
             </button>
-            <span className="px-1.5 font-mono text-xs font-bold text-slate-300 tabular-nums">
+            <span className="px-1 font-mono text-xs font-bold text-slate-300 tabular-nums shrink-0">
               {Math.round(scale * 100)}%
             </span>
             <button
               onClick={() => handleZoomStep(1.15)}
               title="Phóng to (+)"
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
             <button
               onClick={() => fitToScreen(undefined, undefined, undefined, true)}
               title="Vừa màn hình (Reset View)"
-              className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
             >
               <Maximize className="w-3.5 h-3.5" />
-              <span>Vừa khung</span>
+              <span>{isPhone ? 'Vừa' : 'Vừa khung'}</span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-950 p-1 border border-slate-800 shrink-0">
             <button
               onClick={() => handleToggleOverlay('grid')}
               title="Bật/Tắt Lưới ô vuông"
-              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 overlayMode === 'grid'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
               <Grid className="w-3.5 h-3.5" />
-              <span>Lưới ô</span>
+              <span>{isPhone ? 'Lưới' : 'Lưới ô'}</span>
             </button>
             <button
               onClick={() => handleToggleOverlay('oxy')}
               title="Bật/Tắt Hệ trục tọa độ Oxy (có thể kéo tâm O đè lên bài học sinh)"
-              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 overlayMode === 'oxy'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
               <Axis3d className="w-3.5 h-3.5" />
-              <span>Trục Oxy</span>
+              <span>Oxy</span>
             </button>
           </div>
 
@@ -1165,10 +1173,10 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             onClick={handleExportAnnotatedPNG}
             disabled={!isWhiteboard && !loadedImage}
             title="Gộp ảnh bài làm cùng toàn bộ nét bút sửa bài của giáo viên và tải về máy (.png)"
-            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Download className="w-4 h-4" />
-            <span>Lưu ảnh đã chữa</span>
+            <Download className="w-3.5 h-3.5" />
+            <span>{isPhone ? 'Lưu ảnh' : 'Lưu ảnh đã chữa'}</span>
           </button>
         </div>
       </div>
@@ -1176,22 +1184,22 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
       {/* Vùng Canvas chính */}
       <div ref={containerRef} className="relative flex-1 w-full h-full overflow-hidden bg-slate-950">
         {!isWhiteboard && !submission ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center">
-            <div className="w-full max-w-lg rounded-3xl border border-slate-800/90 bg-slate-900/70 p-8 shadow-2xl">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
-                <ImageIcon className="w-7 h-7" />
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 sm:p-8 text-center">
+            <div className="w-full max-w-lg rounded-3xl border border-slate-800/90 bg-slate-900/70 p-6 sm:p-8 shadow-2xl">
+              <div className="mx-auto flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-2xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
+                <ImageIcon className="w-6 h-6 sm:w-7 sm:h-7" />
               </div>
-              <h3 className="mt-4 text-xl font-bold text-white">
+              <h3 className="mt-3 sm:mt-4 text-base sm:text-xl font-bold text-white">
                 Chưa có bài làm nào đang chọn trên bảng
               </h3>
-              <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Hãy mở mã QR cho học sinh quét nộp bài từ điện thoại, chọn một bài nộp ở danh sách bên trái, hoặc nạp bài mẫu để trải nghiệm ngay bộ công cụ chấm chữa bài.
+              <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+                Hãy mở danh sách bài nộp ở góc trên bên trái để chọn bài, mở mã QR cho học sinh quét nộp bài, hoặc nạp bài mẫu để thử bảng.
               </p>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 {onOpenQR && (
                   <button
                     onClick={onOpenQR}
-                    className="rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-500 transition-colors cursor-pointer"
+                    className="rounded-xl bg-sky-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-sky-500 transition-colors cursor-pointer"
                   >
                     Hiển thị Mã QR lớp học
                   </button>
@@ -1200,13 +1208,13 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
                   <>
                     <button
                       onClick={() => onLoadSample('math')}
-                      className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                      className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
                     >
                       + Bài mẫu Hình học
                     </button>
                     <button
                       onClick={() => onLoadSample('science')}
-                      className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                      className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
                     >
                       + Bài mẫu Sinh/Hóa
                     </button>
@@ -1234,71 +1242,79 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
         )}
 
         {overlayMode === 'oxy' && (isWhiteboard || submission) && (
-          <div className="pointer-events-none absolute top-3 left-3 rounded-xl bg-slate-900/90 border border-sky-500/40 px-3 py-1.5 text-xs text-sky-300 shadow-lg">
-            Mẹo: Kéo chấm tròn xanh tại gốc <strong>O(0,0)</strong> để đặt trùng lên hình vẽ của học sinh
+          <div className="pointer-events-none absolute top-2 left-2 rounded-xl bg-slate-900/90 border border-sky-500/40 px-2.5 py-1 text-[11px] text-sky-300 shadow-lg">
+            Kéo chấm tròn xanh tại gốc <strong>O(0,0)</strong> để đặt lên hình vẽ
           </div>
         )}
       </div>
 
-      {/* Thanh công cụ vẽ và chú thích dưới đáy bảng */}
-      <div className="flex flex-wrap items-center justify-center gap-2 border-t border-slate-800 bg-slate-900/95 px-3 py-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+      {/* Thanh công cụ vẽ và chú thích dưới đáy bảng — Cuộn ngang mượt mà trên Điện thoại/iPad để không bị khuất nút */}
+      <div
+        className={`flex items-center gap-2 border-t border-slate-800 bg-slate-900/95 shrink-0 overflow-x-auto no-scrollbar ${
+          isPhone
+            ? 'justify-start px-2 py-1.5'
+            : isIpad
+            ? 'justify-between px-3 py-2'
+            : 'flex-wrap justify-center px-3 py-2'
+        }`}
+      >
+        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800 shrink-0">
           <button
             onClick={() => setActiveTool('pan')}
             title="Kéo di chuyển bảng (Pan)"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTool === 'pan'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Hand className="w-4 h-4" />
-            <span>Kéo bảng</span>
+            <Hand className="w-4 h-4 shrink-0" />
+            <span>{isPhone ? 'Kéo' : 'Kéo bảng'}</span>
           </button>
 
           <button
             onClick={() => setActiveTool('pen')}
             title="Bút vẽ tự do (Pen) — Khoanh lỗi sai, viết lời phê"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTool === 'pen'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Pen className="w-4 h-4" />
-            <span>Bút viết</span>
+            <Pen className="w-4 h-4 shrink-0" />
+            <span>{isPhone ? 'Bút' : 'Bút viết'}</span>
           </button>
 
           <button
             onClick={() => setActiveTool('highlighter')}
             title="Bút dạ quang (Highlighter) — Tô nổi bật ý chính"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTool === 'highlighter'
                 ? 'bg-amber-500 text-slate-950 font-bold'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Highlighter className="w-4 h-4" />
-            <span>Dạ quang</span>
+            <Highlighter className="w-4 h-4 shrink-0" />
+            <span>{isPhone ? 'Dạ quang' : 'Dạ quang'}</span>
           </button>
 
           <button
             onClick={() => setActiveTool('laser')}
             title="Con trỏ Laser — Tạo vệt sáng đỏ theo chuột và tự biến mất sau 2 giây"
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTool === 'laser'
                 ? 'bg-rose-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4 shrink-0" />
             <span>Laser</span>
           </button>
 
           <button
             onClick={() => setActiveTool('line')}
             title="Vẽ đường thẳng"
-            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer shrink-0 ${
               activeTool === 'line'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1310,7 +1326,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('arrow')}
             title="Vẽ mũi tên chỉ dẫn"
-            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer shrink-0 ${
               activeTool === 'arrow'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1322,7 +1338,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('circle')}
             title="Vẽ hình tròn / Elip"
-            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer shrink-0 ${
               activeTool === 'circle'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1334,7 +1350,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('rect')}
             title="Vẽ hình chữ nhật"
-            className={`rounded-xl p-1.5 transition-colors cursor-pointer ${
+            className={`rounded-xl p-1.5 transition-colors cursor-pointer shrink-0 ${
               activeTool === 'rect'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1346,18 +1362,18 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           <button
             onClick={() => setActiveTool('eraser')}
             title="Tẩy nét vẽ (Eraser)"
-            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTool === 'eraser'
                 ? 'bg-rose-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Eraser className="w-4 h-4" />
+            <Eraser className="w-4 h-4 shrink-0" />
             <span>Tẩy</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-2xl bg-slate-950 px-2.5 py-1.5 border border-slate-800">
+        <div className="flex items-center gap-1.5 rounded-2xl bg-slate-950 px-2.5 py-1.5 border border-slate-800 shrink-0">
           {COLORS.map((c) => (
             <button
               key={c.value}
@@ -1369,7 +1385,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
               }}
               title={c.name}
               style={{ backgroundColor: c.value }}
-              className={`h-6 w-6 rounded-full border transition-transform cursor-pointer ${
+              className={`h-6 w-6 rounded-full border transition-transform cursor-pointer shrink-0 ${
                 strokeColor === c.value && activeTool !== 'highlighter'
                   ? 'scale-125 ring-2 ring-sky-400 border-white'
                   : 'border-slate-600 opacity-80 hover:opacity-100'
@@ -1378,12 +1394,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800 shrink-0">
           {SIZES.map((sz) => (
             <button
               key={sz.value}
               onClick={() => setStrokeSize(sz.value)}
-              className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`rounded-xl px-2 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 strokeSize === sz.value
                   ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
                   : 'text-slate-400 hover:text-white'
@@ -1394,12 +1410,12 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800">
+        <div className="flex items-center gap-1 rounded-2xl bg-slate-950 p-1 border border-slate-800 shrink-0">
           <button
             onClick={handleUndo}
             disabled={currentStrokes.length === 0}
             title="Hoàn tác (Undo)"
-            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer shrink-0"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -1407,7 +1423,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             onClick={handleRedo}
             disabled={currentRedo.length === 0}
             title="Làm lại (Redo)"
-            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer"
+            className="rounded-xl p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 cursor-pointer shrink-0"
           >
             <Redo2 className="w-4 h-4" />
           </button>
@@ -1415,10 +1431,10 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             onClick={handleClearStrokes}
             disabled={currentStrokes.length === 0}
             title="Xóa toàn bộ nét vẽ trên bài hiện tại"
-            className="flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 disabled:opacity-35 cursor-pointer"
+            className="flex items-center gap-1 rounded-xl px-2 py-1 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 disabled:opacity-35 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Trash2 className="w-4 h-4" />
-            <span>Xóa nét</span>
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <span>{isPhone ? 'Xóa' : 'Xóa nét'}</span>
           </button>
         </div>
       </div>
