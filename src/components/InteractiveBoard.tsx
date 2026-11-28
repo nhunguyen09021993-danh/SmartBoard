@@ -23,6 +23,13 @@ import {
   SunMedium,
   Contrast,
   Image as ImageIcon,
+  Type,
+  Bold,
+  Italic,
+  Underline,
+  Sigma,
+  Check,
+  X,
 } from 'lucide-react';
 import { SubmissionRecord } from '../firebase';
 
@@ -30,6 +37,7 @@ export type ToolType =
   | 'pan'
   | 'pen'
   | 'highlighter'
+  | 'text'
   | 'laser'
   | 'line'
   | 'arrow'
@@ -39,6 +47,7 @@ export type ToolType =
 
 export type FilterMode = 'original' | 'magic' | 'bw';
 export type OverlayMode = 'none' | 'grid' | 'oxy';
+export type TextBgStyle = 'none' | 'white' | 'yellow';
 
 export interface Point {
   x: number;
@@ -52,6 +61,12 @@ export interface AnnotationStroke {
   size: number;
   opacity: number;
   points: Point[];
+  text?: string;
+  fontSize?: number;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
+  textBg?: TextBgStyle;
 }
 
 export interface LaserTrailPoint {
@@ -88,6 +103,7 @@ interface InteractiveBoardProps {
 const COLORS = [
   { name: 'Đỏ sửa bài', value: '#EF4444' },
   { name: 'Xanh dương', value: '#3B82F6' },
+  { name: 'Xanh lá', value: '#10B981' },
   { name: 'Vàng nổi bật', value: '#EAB308' },
   { name: 'Đen', value: '#0F172A' },
   { name: 'Trắng', value: '#FFFFFF' },
@@ -98,6 +114,170 @@ const SIZES = [
   { label: 'Vừa', value: 6 },
   { label: 'Đậm', value: 12 },
 ];
+
+const TEXT_FONT_SIZES = [
+  { label: 'Nhỏ (22)', value: 22 },
+  { label: 'Vừa (30)', value: 30 },
+  { label: 'Lớn (40)', value: 40 },
+  { label: 'Rất lớn (54)', value: 54 },
+];
+
+type EquationTabKey = 'math' | 'geo' | 'chem' | 'templates';
+
+const EQUATION_TABS: { key: EquationTabKey; label: string }[] = [
+  { key: 'math', label: 'Đại số & Giải tích' },
+  { key: 'geo', label: 'Hình học & Lượng giác' },
+  { key: 'chem', label: 'Vật lý & Hóa học' },
+  { key: 'templates', label: 'Mẫu công thức nhanh' },
+];
+
+const EQUATION_SYMBOLS: Record<EquationTabKey, { label: string; insert: string; title?: string }[]> = {
+  math: [
+    { label: '√(x)', insert: '√()', title: 'Căn bậc hai' },
+    { label: '∛(x)', insert: '∛()', title: 'Căn bậc ba' },
+    { label: 'x²', insert: '²', title: 'Bình phương' },
+    { label: 'x³', insert: '³', title: 'Lập phương' },
+    { label: 'xⁿ', insert: 'ⁿ', title: 'Số mũ n' },
+    { label: 'a/b', insert: ' / ', title: 'Phân số' },
+    { label: '±', insert: ' ± ', title: 'Cộng trừ' },
+    { label: '×', insert: ' × ', title: 'Nhân' },
+    { label: '÷', insert: ' ÷ ', title: 'Chia' },
+    { label: '≠', insert: ' ≠ ', title: 'Khác' },
+    { label: '≈', insert: ' ≈ ', title: 'Xấp xỉ' },
+    { label: '≤', insert: ' ≤ ', title: 'Nhỏ hơn hoặc bằng' },
+    { label: '≥', insert: ' ≥ ', title: 'Lớn hơn hoặc bằng' },
+    { label: '⇒', insert: ' ⇒ ', title: 'Suy ra' },
+    { label: '⇔', insert: ' ⇔ ', title: 'Tương đương' },
+    { label: '∞', insert: '∞', title: 'Vô cực' },
+    { label: 'Δ', insert: 'Δ', title: 'Delta' },
+    { label: 'π', insert: 'π', title: 'Số Pi' },
+    { label: '∑', insert: '∑', title: 'Tổng Sigma' },
+    { label: '∫', insert: '∫', title: 'Tích phân' },
+    { label: '∈', insert: ' ∈ ', title: 'Thuộc' },
+    { label: '∉', insert: ' ∉ ', title: 'Không thuộc' },
+    { label: '⊂', insert: ' ⊂ ', title: 'Tập con' },
+    { label: '∪', insert: ' ∪ ', title: 'Hợp' },
+    { label: '∩', insert: ' ∩ ', title: 'Giao' },
+    { label: '∅', insert: '∅', title: 'Tập rỗng' },
+    { label: '∀', insert: '∀', title: 'Với mọi' },
+    { label: '∃', insert: '∃', title: 'Tồn tại' },
+  ],
+  geo: [
+    { label: '∠', insert: '∠', title: 'Góc' },
+    { label: '△', insert: '△', title: 'Tam giác' },
+    { label: '⊥', insert: ' ⊥ ', title: 'Vuông góc' },
+    { label: '∥', insert: ' ∥ ', title: 'Song song' },
+    { label: '°', insert: '°', title: 'Độ' },
+    { label: '∼', insert: ' ∼ ', title: 'Đồng dạng' },
+    { label: '≅', insert: ' ≅ ', title: 'Bằng nhau (Hình học)' },
+    { label: 'AB⃗', insert: 'AB⃗', title: 'Vectơ AB' },
+    { label: 'u⃗', insert: 'u⃗', title: 'Vectơ u' },
+    { label: 'sin()', insert: 'sin()', title: 'Hàm sin' },
+    { label: 'cos()', insert: 'cos()', title: 'Hàm cos' },
+    { label: 'tan()', insert: 'tan()', title: 'Hàm tan' },
+    { label: 'cot()', insert: 'cot()', title: 'Hàm cot' },
+    { label: 'α', insert: 'α', title: 'Alpha' },
+    { label: 'β', insert: 'β', title: 'Beta' },
+    { label: 'γ', insert: 'γ', title: 'Gamma' },
+    { label: 'θ', insert: 'θ', title: 'Theta' },
+    { label: 'φ', insert: 'φ', title: 'Phi' },
+    { label: 'ω', insert: 'ω', title: 'Omega' },
+    { label: 'λ', insert: 'λ', title: 'Lambda' },
+  ],
+  chem: [
+    { label: '₀', insert: '₀', title: 'Chỉ số dưới 0' },
+    { label: '₁', insert: '₁', title: 'Chỉ số dưới 1' },
+    { label: '₂', insert: '₂', title: 'Chỉ số dưới 2' },
+    { label: '₃', insert: '₃', title: 'Chỉ số dưới 3' },
+    { label: '₄', insert: '₄', title: 'Chỉ số dưới 4' },
+    { label: '₅', insert: '₅', title: 'Chỉ số dưới 5' },
+    { label: '₆', insert: '₆', title: 'Chỉ số dưới 6' },
+    { label: '₇', insert: '₇', title: 'Chỉ số dưới 7' },
+    { label: '₈', insert: '₈', title: 'Chỉ số dưới 8' },
+    { label: '₉', insert: '₉', title: 'Chỉ số dưới 9' },
+    { label: '⁺', insert: '⁺', title: 'Điện tích dương' },
+    { label: '⁻', insert: '⁻', title: 'Điện tích âm' },
+    { label: '²⁺', insert: '²⁺', title: 'Ion 2+' },
+    { label: '³⁺', insert: '³⁺', title: 'Ion 3+' },
+    { label: '²⁻', insert: '²⁻', title: 'Ion 2-' },
+    { label: '⟶', insert: ' ⟶ ', title: 'Mũi tên phản ứng' },
+    { label: '⇌', insert: ' ⇌ ', title: 'Phản ứng thuận nghịch' },
+    { label: '↑', insert: '↑', title: 'Khí bay lên' },
+    { label: '↓', insert: '↓', title: 'Kết tủa' },
+    { label: 't°', insert: ' (t°) ', title: 'Nhiệt độ' },
+    { label: 'Ω', insert: 'Ω', title: 'Ohm (Điện trở)' },
+    { label: 'μ', insert: 'μ', title: 'Micro / Hệ số ma sát' },
+  ],
+  templates: [
+    { label: 'Δ = b² - 4ac', insert: 'Δ = b² - 4ac' },
+    { label: 'x₁,₂ = (-b ± √Δ) / 2a', insert: 'x₁,₂ = (-b ± √Δ) / (2a)' },
+    { label: 'Pytago: a² + b² = c²', insert: 'a² + b² = c²' },
+    { label: 'Hệ thức lượng: 1/h² = 1/b² + 1/c²', insert: '1/h² = 1/b² + 1/c²' },
+    { label: 'Lượng giác: sin²α + cos²α = 1', insert: 'sin²α + cos²α = 1' },
+    { label: 'Vật lý: F = m · a', insert: 'F = m · a' },
+    { label: 'Định luật Ôm: I = U / R', insert: 'I = U / R' },
+    { label: 'Hóa học: H₂SO₄ + 2NaOH', insert: 'H₂SO₄ + 2NaOH ⟶ Na₂SO₄ + 2H₂O' },
+    { label: 'Lời phê: Đúng (10đ)', insert: '✓ Chính xác — 10/10 điểm!' },
+    { label: 'Lời phê: Cần chú ý điều kiện', insert: '⚠ Lưu ý: Bổ sung điều kiện xác định!' },
+  ],
+};
+
+// Chuyển đổi nhanh cú pháp gõ bàn phím (x^2, H_2O, sqrt, ->, <=, >=) sang ký hiệu Toán/Hóa đẹp như Word
+function formatQuickMathShorthand(raw: string): string {
+  const supMap: Record<string, string> = {
+    '0': '⁰',
+    '1': '¹',
+    '2': '²',
+    '3': '³',
+    '4': '⁴',
+    '5': '⁵',
+    '6': '⁶',
+    '7': '⁷',
+    '8': '⁸',
+    '9': '⁹',
+    '+': '⁺',
+    '-': '⁻',
+    n: 'ⁿ',
+  };
+  const subMap: Record<string, string> = {
+    '0': '₀',
+    '1': '₁',
+    '2': '₂',
+    '3': '₃',
+    '4': '₄',
+    '5': '₅',
+    '6': '₆',
+    '7': '₇',
+    '8': '₈',
+    '9': '₉',
+  };
+
+  return raw
+    .replace(/<=>/g, '⇔')
+    .replace(/=>/g, '⇒')
+    .replace(/->/g, '⟶')
+    .replace(/<=/g, '≤')
+    .replace(/>=/g, '≥')
+    .replace(/!=/g, '≠')
+    .replace(/\+-/g, '±')
+    .replace(/\bsqrt\(/gi, '√(')
+    .replace(/\bpi\b/gi, 'π')
+    .replace(/\bdelta\b/gi, 'Δ')
+    .replace(/\balpha\b/gi, 'α')
+    .replace(/\bbeta\b/gi, 'β')
+    .replace(/\^([0-9+\-n]+)/g, (_, chars: string) =>
+      chars
+        .split('')
+        .map((c) => supMap[c] || c)
+        .join('')
+    )
+    .replace(/_([0-9]+)/g, (_, chars: string) =>
+      chars
+        .split('')
+        .map((c) => subMap[c] || c)
+        .join('')
+    );
+}
 
 export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   submission,
@@ -113,6 +293,7 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const isIpad = deviceMode === 'ipad';
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
 
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
   const filteredCanvasCacheRef = useRef<{
@@ -132,6 +313,24 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const [strokeColor, setStrokeColor] = useState<string>('#EF4444');
   const [strokeSize, setStrokeSize] = useState<number>(6);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
+
+  // Trạng thái Trình soạn thảo Chữ & Công thức (Word + Equation)
+  const [isTextModalOpen, setIsTextModalOpen] = useState<boolean>(false);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [textTargetPoint, setTextTargetPoint] = useState<Point>({ x: 300, y: 220 });
+  const [textDraftContent, setTextDraftContent] = useState<string>('');
+  const [textFontSize, setTextFontSize] = useState<number>(30);
+  const [textBold, setTextBold] = useState<boolean>(true);
+  const [textItalic, setTextItalic] = useState<boolean>(false);
+  const [textUnderline, setTextUnderline] = useState<boolean>(false);
+  const [textBgStyle, setTextBgStyle] = useState<TextBgStyle>('white');
+  const [showEquationPalette, setShowEquationPalette] = useState<boolean>(true);
+  const [activeEquationTab, setActiveEquationTab] = useState<EquationTabKey>('math');
+
+  // Kéo di chuyển ô chữ đã đặt trên bảng
+  const [draggingTextId, setDraggingTextId] = useState<string | null>(null);
+  const [dragTextOffset, setDragTextOffset] = useState<Point>({ x: 0, y: 0 });
+  const [didMoveDraggedText, setDidMoveDraggedText] = useState<boolean>(false);
 
   // Gốc tọa độ Oxy
   const [oxyOrigin, setOxyOrigin] = useState<Point>({ x: 640, y: 450 });
@@ -477,6 +676,67 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     [offset, scale, rotation, pageWidth, pageHeight]
   );
 
+  const getTextStrokeBox = useCallback(
+    (stroke: AnnotationStroke): { x: number; y: number; w: number; h: number } => {
+      const pos = stroke.points[0] || { x: 0, y: 0 };
+      const fSize = stroke.fontSize || 30;
+      const lines = (stroke.text || '').split('\n');
+      const lineHeight = Math.round(fSize * 1.32);
+      const padX = stroke.textBg && stroke.textBg !== 'none' ? Math.round(fSize * 0.45) : 6;
+      const padY = stroke.textBg && stroke.textBg !== 'none' ? Math.round(fSize * 0.3) : 6;
+
+      let maxW = fSize * 1.5;
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (ctx) {
+        ctx.save();
+        ctx.font = `${stroke.fontItalic ? 'italic ' : ''}${
+          stroke.fontBold !== false ? 'bold ' : ''
+        }${fSize}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif`;
+        for (const line of lines) {
+          const m = ctx.measureText(line || ' ').width;
+          if (m > maxW) maxW = m;
+        }
+        ctx.restore();
+      } else {
+        for (const line of lines) {
+          const approx = line.length * fSize * 0.58;
+          if (approx > maxW) maxW = approx;
+        }
+      }
+
+      const totalH = Math.max(lineHeight, lines.length * lineHeight);
+      return {
+        x: pos.x - padX,
+        y: pos.y - padY,
+        w: maxW + padX * 2,
+        h: totalH + padY * 2,
+      };
+    },
+    []
+  );
+
+  const findTextStrokeAtPoint = useCallback(
+    (pt: Point): AnnotationStroke | null => {
+      for (let i = currentStrokes.length - 1; i >= 0; i--) {
+        const st = currentStrokes[i];
+        if (st.tool === 'text' && st.text) {
+          const box = getTextStrokeBox(st);
+          if (
+            pt.x >= box.x - 8 &&
+            pt.x <= box.x + box.w + 8 &&
+            pt.y >= box.y - 8 &&
+            pt.y <= box.y + box.h + 8
+          ) {
+            return st;
+          }
+        }
+      }
+      return null;
+    },
+    [currentStrokes, getTextStrokeBox]
+  );
+
   const drawSingleStroke = (ctx: CanvasRenderingContext2D, stroke: AnnotationStroke) => {
     if (stroke.points.length === 0) return;
 
@@ -487,7 +747,73 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     ctx.lineWidth = stroke.size;
     ctx.globalAlpha = stroke.opacity;
 
-    if (stroke.tool === 'pen' || stroke.tool === 'highlighter') {
+    if (stroke.tool === 'text' && stroke.text) {
+      const pos = stroke.points[0];
+      const fSize = stroke.fontSize || 30;
+      const lines = stroke.text.split('\n');
+      const lineHeight = Math.round(fSize * 1.32);
+
+      ctx.font = `${stroke.fontItalic ? 'italic ' : ''}${
+        stroke.fontBold !== false ? 'bold ' : ''
+      }${fSize}px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.textBaseline = 'top';
+
+      let maxW = 0;
+      const lineWidths: number[] = [];
+      for (const line of lines) {
+        const w = ctx.measureText(line || ' ').width;
+        lineWidths.push(w);
+        if (w > maxW) maxW = w;
+      }
+      const totalH = lines.length * lineHeight;
+
+      if (stroke.textBg && stroke.textBg !== 'none') {
+        const padX = Math.round(fSize * 0.45);
+        const padY = Math.round(fSize * 0.3);
+        const bx = pos.x - padX;
+        const by = pos.y - padY;
+        const bw = maxW + padX * 2;
+        const bh = totalH + padY * 2;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 12);
+        if (stroke.textBg === 'white') {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+          ctx.strokeStyle = stroke.color === '#FFFFFF' ? '#0284C7' : stroke.color;
+        } else {
+          ctx.fillStyle = 'rgba(254, 249, 195, 0.96)';
+          ctx.strokeStyle = '#D97706';
+        }
+        ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
+        ctx.shadowBlur = 10;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const effectiveTextColor =
+        stroke.textBg && stroke.textBg !== 'none' && stroke.color === '#FFFFFF'
+          ? '#0F172A'
+          : stroke.color;
+
+      ctx.fillStyle = effectiveTextColor;
+      for (let i = 0; i < lines.length; i++) {
+        const ly = pos.y + i * lineHeight;
+        ctx.fillText(lines[i], pos.x, ly);
+
+        if (stroke.fontUnderline && lines[i].trim().length > 0) {
+          ctx.beginPath();
+          ctx.moveTo(pos.x, ly + fSize + 2);
+          ctx.lineTo(pos.x + lineWidths[i], ly + fSize + 2);
+          ctx.strokeStyle = effectiveTextColor;
+          ctx.lineWidth = Math.max(2, Math.round(fSize / 14));
+          ctx.stroke();
+        }
+      }
+    } else if (stroke.tool === 'pen' || stroke.tool === 'highlighter') {
       ctx.beginPath();
       ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
       for (let i = 1; i < stroke.points.length; i++) {
@@ -755,6 +1081,15 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const eraseStrokeAtPoint = (pt: Point) => {
     const threshold = 18;
     const remaining = currentStrokes.filter((stroke) => {
+      if (stroke.tool === 'text' && stroke.text) {
+        const box = getTextStrokeBox(stroke);
+        const insideBox =
+          pt.x >= box.x - 10 &&
+          pt.x <= box.x + box.w + 10 &&
+          pt.y >= box.y - 10 &&
+          pt.y <= box.y + box.h + 10;
+        return !insideBox;
+      }
       return !stroke.points.some(
         (sp) => Math.hypot(sp.x - pt.x, sp.y - pt.y) <= threshold + stroke.size
       );
@@ -769,6 +1104,108 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     }
   };
 
+  const openTextEditorAt = (pt: Point, existingStroke?: AnnotationStroke) => {
+    if (existingStroke) {
+      setEditingTextId(existingStroke.id);
+      setTextTargetPoint(existingStroke.points[0] || pt);
+      setTextDraftContent(existingStroke.text || '');
+      setTextFontSize(existingStroke.fontSize || 30);
+      setTextBold(existingStroke.fontBold !== false);
+      setTextItalic(Boolean(existingStroke.fontItalic));
+      setTextUnderline(Boolean(existingStroke.fontUnderline));
+      setTextBgStyle(existingStroke.textBg || 'white');
+      setStrokeColor(existingStroke.color || '#EF4444');
+    } else {
+      setEditingTextId(null);
+      setTextTargetPoint({
+        x: Math.round(Math.max(24, Math.min(pageWidth - 180, pt.x))),
+        y: Math.round(Math.max(24, Math.min(pageHeight - 80, pt.y))),
+      });
+      setTextDraftContent('');
+    }
+    setIsTextModalOpen(true);
+    setTimeout(() => {
+      textInputRef.current?.focus();
+    }, 50);
+  };
+
+  const handleInsertEquationSymbol = (insertText: string) => {
+    const el = textInputRef.current;
+    if (!el) {
+      setTextDraftContent((prev) => prev + insertText);
+      return;
+    }
+    const start = el.selectionStart ?? textDraftContent.length;
+    const end = el.selectionEnd ?? textDraftContent.length;
+    const nextValue =
+      textDraftContent.substring(0, start) + insertText + textDraftContent.substring(end);
+    setTextDraftContent(nextValue);
+
+    setTimeout(() => {
+      el.focus();
+      // Nếu chèn hàm có ngoặc "√()", đặt con trỏ vào giữa ngoặc để gõ số ngay
+      const cursorOffset = insertText.endsWith('()')
+        ? insertText.length - 1
+        : insertText.length;
+      el.setSelectionRange(start + cursorOffset, start + cursorOffset);
+    }, 20);
+  };
+
+  const handleSaveTextAnnotation = () => {
+    const formattedText = formatQuickMathShorthand(textDraftContent).trim();
+    if (!formattedText) {
+      if (editingTextId) {
+        const filtered = currentStrokes.filter((s) => s.id !== editingTextId);
+        setStrokesMap((prev) => ({ ...prev, [currentBoardId]: filtered }));
+        emitSync({ strokes: filtered });
+      }
+      setIsTextModalOpen(false);
+      setEditingTextId(null);
+      return;
+    }
+
+    if (editingTextId) {
+      const updated = currentStrokes.map((st) =>
+        st.id === editingTextId
+          ? {
+              ...st,
+              color: strokeColor,
+              text: formattedText,
+              fontSize: textFontSize,
+              fontBold: textBold,
+              fontItalic: textItalic,
+              fontUnderline: textUnderline,
+              textBg: textBgStyle,
+            }
+          : st
+      );
+      setStrokesMap((prev) => ({ ...prev, [currentBoardId]: updated }));
+      emitSync({ strokes: updated });
+    } else {
+      const newTextStroke: AnnotationStroke = {
+        id: `txt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        tool: 'text',
+        color: strokeColor,
+        size: strokeSize,
+        opacity: 1,
+        points: [textTargetPoint],
+        text: formattedText,
+        fontSize: textFontSize,
+        fontBold: textBold,
+        fontItalic: textItalic,
+        fontUnderline: textUnderline,
+        textBg: textBgStyle,
+      };
+      const nextStrokes = [...currentStrokes, newTextStroke];
+      setStrokesMap((prev) => ({ ...prev, [currentBoardId]: nextStrokes }));
+      setRedoMap((prev) => ({ ...prev, [currentBoardId]: [] }));
+      emitSync({ strokes: nextStrokes });
+    }
+
+    setIsTextModalOpen(false);
+    setEditingTextId(null);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isWhiteboard && !loadedImage) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -780,6 +1217,20 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
     ) {
       setIsDraggingOxy(true);
       setIsPointerDown(true);
+      return;
+    }
+
+    if (activeTool === 'text') {
+      const hitText = findTextStrokeAtPoint(pt);
+      if (hitText) {
+        const originPt = hitText.points[0] || pt;
+        setDraggingTextId(hitText.id);
+        setDragTextOffset({ x: pt.x - originPt.x, y: pt.y - originPt.y });
+        setDidMoveDraggedText(false);
+        setIsPointerDown(true);
+        return;
+      }
+      openTextEditorAt(pt);
       return;
     }
 
@@ -826,6 +1277,24 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
         y: Math.round(Math.max(20, Math.min(pageHeight - 20, pt.y))),
       };
       setOxyOrigin(nextOrigin);
+      return;
+    }
+
+    if (draggingTextId && isPointerDown) {
+      const nextPos = {
+        x: Math.round(Math.max(10, Math.min(pageWidth - 40, pt.x - dragTextOffset.x))),
+        y: Math.round(Math.max(10, Math.min(pageHeight - 30, pt.y - dragTextOffset.y))),
+      };
+      setDidMoveDraggedText(true);
+      setStrokesMap((prev) => {
+        const list = prev[currentBoardId] || [];
+        return {
+          ...prev,
+          [currentBoardId]: list.map((st) =>
+            st.id === draggingTextId ? { ...st, points: [nextPos] } : st
+          ),
+        };
+      });
       return;
     }
 
@@ -877,9 +1346,23 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const handlePointerUp = () => {
     const wasDraggingOxy = isDraggingOxy;
     const wasPanning = isPointerDown && activeTool === 'pan';
+    const finishedDraggingTextId = draggingTextId;
+    const movedText = didMoveDraggedText;
 
     setIsPointerDown(false);
     setIsDraggingOxy(false);
+    setDraggingTextId(null);
+    setDidMoveDraggedText(false);
+
+    if (finishedDraggingTextId) {
+      const targetStroke = currentStrokes.find((s) => s.id === finishedDraggingTextId);
+      if (!movedText && targetStroke) {
+        openTextEditorAt(targetStroke.points[0] || { x: 200, y: 200 }, targetStroke);
+      } else {
+        emitSync({ strokes: currentStrokes });
+      }
+      return;
+    }
 
     if (wasDraggingOxy) {
       emitSync({ oxyOrigin });
@@ -1246,6 +1729,328 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
             Kéo chấm tròn xanh tại gốc <strong>O(0,0)</strong> để đặt lên hình vẽ
           </div>
         )}
+
+        {activeTool === 'text' && (isWhiteboard || submission) && !isTextModalOpen && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-2xl border border-indigo-500/50 bg-slate-900/95 px-3 py-1.5 text-xs text-indigo-200 shadow-xl">
+            <Type className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <span className="whitespace-nowrap">
+              {isPhone
+                ? 'Chạm vào bảng để gõ chữ/công thức (chạm ô chữ cũ để kéo/sửa)'
+                : 'Chạm vào vị trí bất kỳ trên bảng để gõ chữ & công thức • Chạm giữ ô chữ đã có để kéo di chuyển'}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                openTextEditorAt({
+                  x: Math.round(pageWidth * 0.25),
+                  y: Math.round(pageHeight * 0.25),
+                })
+              }
+              className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-500 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              + Mở khung soạn chữ
+            </button>
+          </div>
+        )}
+
+        {/* Trình soạn thảo Chữ & Công thức Toán-Lý-Hóa (Như Word + Equation) */}
+        {isTextModalOpen && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-2.5 sm:p-4 overflow-y-auto">
+            <div className="w-full max-w-2xl rounded-3xl border border-indigo-500/40 bg-slate-900 p-3.5 sm:p-5 shadow-2xl text-slate-100 my-auto">
+              {/* Header trình soạn thảo */}
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 border border-indigo-500/40 text-indigo-300">
+                    <Type className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-extrabold text-white">
+                      {editingTextId
+                        ? 'Chỉnh sửa Chữ & Công thức trên bảng'
+                        : 'Viết chữ & Chèn Công thức (Equation)'}
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Hỗ trợ định dạng như Word và gõ tắt thông minh: <code className="text-indigo-300">x^2</code> → <strong>x²</strong>, <code className="text-indigo-300">H_2O</code> → <strong>H₂O</strong>, <code className="text-indigo-300">sqrt(x)</code> → <strong>√(x)</strong>, <code className="text-indigo-300">-&gt;</code> → <strong>⟶</strong>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsTextModalOpen(false);
+                    setEditingTextId(null);
+                  }}
+                  className="rounded-xl border border-slate-700 bg-slate-800 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Thanh định dạng kiểu Word: In đậm, In nghiêng, Gạch chân, Cỡ chữ, Màu chữ, Khung nền */}
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-slate-950 p-2 border border-slate-800">
+                <div className="flex items-center gap-1 pr-2 border-r border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setTextBold((v) => !v)}
+                    title="In đậm (Bold)"
+                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      textBold
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Bold className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTextItalic((v) => !v)}
+                    title="In nghiêng (Italic)"
+                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      textItalic
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Italic className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTextUnderline((v) => !v)}
+                    title="Gạch chân (Underline)"
+                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      textUnderline
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Underline className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Chọn cỡ chữ */}
+                <div className="flex items-center gap-1 pr-2 border-r border-slate-800">
+                  {TEXT_FONT_SIZES.map((fs) => (
+                    <button
+                      key={fs.value}
+                      type="button"
+                      onClick={() => setTextFontSize(fs.value)}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        textFontSize === fs.value
+                          ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {fs.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Chọn màu chữ */}
+                <div className="flex items-center gap-1.5 pr-2 border-r border-slate-800">
+                  {COLORS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setStrokeColor(c.value)}
+                      title={`Màu chữ: ${c.name}`}
+                      style={{ backgroundColor: c.value }}
+                      className={`h-5 w-5 rounded-full border transition-transform cursor-pointer ${
+                        strokeColor === c.value
+                          ? 'scale-125 ring-2 ring-indigo-400 border-white'
+                          : 'border-slate-600 opacity-75 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                {/* Chọn khung nền chữ */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTextBgStyle('white')}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      textBgStyle === 'white'
+                        ? 'bg-white text-slate-950 font-bold'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Nền trắng rõ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTextBgStyle('yellow')}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      textBgStyle === 'yellow'
+                        ? 'bg-amber-300 text-slate-950 font-bold'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Nhãn vàng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTextBgStyle('none')}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      textBgStyle === 'none'
+                        ? 'bg-indigo-600 text-white font-bold'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Trong suốt
+                  </button>
+                </div>
+              </div>
+
+              {/* Bảng Công thức Equation (Toán - Lý - Hóa) */}
+              <div className="mt-3 rounded-2xl border border-slate-800 bg-slate-950/90 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                    <span className="flex items-center gap-1 px-2 py-1 text-xs font-extrabold text-indigo-400 shrink-0">
+                      <Sigma className="w-4 h-4" />
+                      <span>Equation:</span>
+                    </span>
+                    {EQUATION_TABS.map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveEquationTab(tab.key);
+                          setShowEquationPalette(true);
+                        }}
+                        className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          activeEquationTab === tab.key && showEquationPalette
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTextDraftContent((prev) => formatQuickMathShorthand(prev))
+                    }
+                    title="Chuyển nhanh các ký tự x^2, H_2O, sqrt(), <=, >=, -> thành ký hiệu công thức đẹp"
+                    className="rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-bold text-indigo-300 hover:bg-indigo-500 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    ✨ Chuẩn hóa công thức (^2 → ²)
+                  </button>
+                </div>
+
+                {showEquationPalette && (
+                  <div className="mt-2 flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-0.5">
+                    {EQUATION_SYMBOLS[activeEquationTab].map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => handleInsertEquationSymbol(item.insert)}
+                        title={item.title || item.insert}
+                        className={`rounded-xl border border-slate-800 bg-slate-900 hover:border-indigo-500/60 hover:bg-indigo-500/15 text-slate-100 font-mono transition-colors cursor-pointer ${
+                          activeEquationTab === 'templates'
+                            ? 'px-3 py-1.5 text-xs font-semibold'
+                            : 'px-2.5 py-1.5 text-sm font-bold min-w-[38px]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Ô nhập nội dung văn bản & công thức */}
+              <div className="mt-3">
+                <textarea
+                  ref={textInputRef}
+                  rows={3}
+                  value={textDraftContent}
+                  onChange={(e) => setTextDraftContent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      handleSaveTextAnnotation();
+                    }
+                  }}
+                  placeholder="Nhập lời giải, nhận xét hoặc bấm chọn ký hiệu Toán / Lý / Hóa ở bảng Equation phía trên..."
+                  style={{
+                    fontWeight: textBold ? 700 : 400,
+                    fontStyle: textItalic ? 'italic' : 'normal',
+                    textDecoration: textUnderline ? 'underline' : 'none',
+                  }}
+                  className="w-full rounded-2xl border border-slate-700 bg-slate-950 p-3.5 text-base text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none leading-relaxed"
+                />
+                {textDraftContent.trim().length > 0 && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
+                    <div className="text-xs text-slate-400 truncate">
+                      <span>Xem trước công thức: </span>
+                      <strong
+                        style={{
+                          color:
+                            textBgStyle !== 'none' && strokeColor === '#FFFFFF'
+                              ? '#38BDF8'
+                              : strokeColor,
+                          fontStyle: textItalic ? 'italic' : 'normal',
+                          textDecoration: textUnderline ? 'underline' : 'none',
+                        }}
+                        className="text-sm font-bold"
+                      >
+                        {formatQuickMathShorthand(textDraftContent)}
+                      </strong>
+                    </div>
+                    <span className="text-[11px] text-slate-500 shrink-0 hidden sm:inline">
+                      Ctrl + Enter để chèn nhanh
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Nút hành động */}
+              <div className="mt-4 flex items-center justify-between gap-2">
+                {editingTextId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const filtered = currentStrokes.filter((s) => s.id !== editingTextId);
+                      setStrokesMap((prev) => ({ ...prev, [currentBoardId]: filtered }));
+                      emitSync({ strokes: filtered });
+                      setIsTextModalOpen(false);
+                      setEditingTextId(null);
+                    }}
+                    className="flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-300 hover:bg-rose-600 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa ô chữ này</span>
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsTextModalOpen(false);
+                      setEditingTextId(null);
+                    }}
+                    className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveTextAnnotation}
+                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg hover:bg-indigo-500 transition-colors cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{editingTextId ? 'Cập nhật lên bảng' : 'Chèn chữ lên bảng'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Thanh công cụ vẽ và chú thích dưới đáy bảng — Cuộn ngang mượt mà trên Điện thoại/iPad để không bị khuất nút */}
@@ -1296,6 +2101,27 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           >
             <Highlighter className="w-4 h-4 shrink-0" />
             <span>{isPhone ? 'Dạ quang' : 'Dạ quang'}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setActiveTool('text');
+              if (!isTextModalOpen && (isWhiteboard || submission)) {
+                openTextEditorAt({
+                  x: Math.round(pageWidth * 0.25),
+                  y: Math.round(pageHeight * 0.25),
+                });
+              }
+            }}
+            title="Viết chữ & Công thức Equation (Toán, Lý, Hóa) như Word"
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTool === 'text'
+                ? 'bg-indigo-600 text-white font-bold shadow-xs'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Type className="w-4 h-4 shrink-0" />
+            <span>{isPhone ? 'Viết chữ' : 'Viết chữ (Equation)'}</span>
           </button>
 
           <button
