@@ -30,6 +30,7 @@ import {
   Sigma,
   Check,
   X,
+  GripHorizontal,
 } from 'lucide-react';
 import { SubmissionRecord } from '../firebase';
 
@@ -326,6 +327,9 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
   const [textBgStyle, setTextBgStyle] = useState<TextBgStyle>('white');
   const [showEquationPalette, setShowEquationPalette] = useState<boolean>(true);
   const [activeEquationTab, setActiveEquationTab] = useState<EquationTabKey>('math');
+  const [editorPanelOffset, setEditorPanelOffset] = useState<Point>({ x: 0, y: 0 });
+  const [isDraggingEditorPanel, setIsDraggingEditorPanel] = useState<boolean>(false);
+  const [editorDragStart, setEditorDragStart] = useState<Point>({ x: 0, y: 0 });
 
   // Kéo di chuyển ô chữ đã đặt trên bảng
   const [draggingTextId, setDraggingTextId] = useState<string | null>(null);
@@ -1753,299 +1757,334 @@ export const InteractiveBoard: React.FC<InteractiveBoardProps> = ({
           </div>
         )}
 
-        {/* Trình soạn thảo Chữ & Công thức Toán-Lý-Hóa (Như Word + Equation) */}
+        {/* Khung nổi soạn thảo Chữ & Công thức Toán-Lý-Hóa (Nhỏ gọn & Kéo di chuyển tự do) */}
         {isTextModalOpen && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-2.5 sm:p-4 overflow-y-auto">
-            <div className="w-full max-w-2xl rounded-3xl border border-indigo-500/40 bg-slate-900 p-3.5 sm:p-5 shadow-2xl text-slate-100 my-auto">
-              {/* Header trình soạn thảo */}
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
-                <div className="flex items-center gap-2">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 border border-indigo-500/40 text-indigo-300">
-                    <Type className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm sm:text-base font-extrabold text-white">
-                      {editingTextId
-                        ? 'Chỉnh sửa Chữ & Công thức trên bảng'
-                        : 'Viết chữ & Chèn Công thức (Equation)'}
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Hỗ trợ định dạng như Word và gõ tắt thông minh: <code className="text-indigo-300">x^2</code> → <strong>x²</strong>, <code className="text-indigo-300">H_2O</code> → <strong>H₂O</strong>, <code className="text-indigo-300">sqrt(x)</code> → <strong>√(x)</strong>, <code className="text-indigo-300">-&gt;</code> → <strong>⟶</strong>
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsTextModalOpen(false);
-                    setEditingTextId(null);
-                  }}
-                  className="rounded-xl border border-slate-700 bg-slate-800 p-1.5 text-slate-400 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Thanh định dạng kiểu Word: In đậm, In nghiêng, Gạch chân, Cỡ chữ, Màu chữ, Khung nền */}
-              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-slate-950 p-2 border border-slate-800">
-                <div className="flex items-center gap-1 pr-2 border-r border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setTextBold((v) => !v)}
-                    title="In đậm (Bold)"
-                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                      textBold
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Bold className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextItalic((v) => !v)}
-                    title="In nghiêng (Italic)"
-                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                      textItalic
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Italic className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextUnderline((v) => !v)}
-                    title="Gạch chân (Underline)"
-                    className={`rounded-lg p-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                      textUnderline
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Underline className="w-4 h-4" />
-                  </button>
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-start sm:items-center justify-center p-2 overflow-hidden">
+            <div
+              style={{
+                transform: `translate(${editorPanelOffset.x}px, ${editorPanelOffset.y}px)`,
+              }}
+              className="pointer-events-auto flex flex-col w-full max-w-lg max-h-[92%] rounded-2xl border border-indigo-500/50 bg-slate-900/98 shadow-2xl text-slate-100 overflow-hidden"
+            >
+              {/* Thanh tiêu đề cho phép KÉO DI CHUYỂN khung soạn thảo + Nút Chèn nhanh ngay trên đầu */}
+              <div
+                onPointerDown={(e) => {
+                  if ((e.target as HTMLElement).closest('button')) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setIsDraggingEditorPanel(true);
+                  setEditorDragStart({
+                    x: e.clientX - editorPanelOffset.x,
+                    y: e.clientY - editorPanelOffset.y,
+                  });
+                }}
+                onPointerMove={(e) => {
+                  if (!isDraggingEditorPanel) return;
+                  setEditorPanelOffset({
+                    x: e.clientX - editorDragStart.x,
+                    y: e.clientY - editorDragStart.y,
+                  });
+                }}
+                onPointerUp={() => setIsDraggingEditorPanel(false)}
+                onPointerCancel={() => setIsDraggingEditorPanel(false)}
+                title="Giữ và kéo thanh này để di chuyển bảng công thức sang vị trí khác"
+                className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-3 py-2 cursor-move select-none shrink-0"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <GripHorizontal className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="text-xs sm:text-sm font-extrabold text-white truncate">
+                    {editingTextId ? 'Sửa chữ & Công thức' : 'Viết chữ & Công thức (Kéo để di chuyển)'}
+                  </span>
                 </div>
 
-                {/* Chọn cỡ chữ */}
-                <div className="flex items-center gap-1 pr-2 border-r border-slate-800">
-                  {TEXT_FONT_SIZES.map((fs) => (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {editingTextId && (
                     <button
-                      key={fs.value}
                       type="button"
-                      onClick={() => setTextFontSize(fs.value)}
-                      className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                        textFontSize === fs.value
-                          ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
+                      onClick={() => {
+                        const filtered = currentStrokes.filter((s) => s.id !== editingTextId);
+                        setStrokesMap((prev) => ({ ...prev, [currentBoardId]: filtered }));
+                        emitSync({ strokes: filtered });
+                        setIsTextModalOpen(false);
+                        setEditingTextId(null);
+                      }}
+                      title="Xóa ô chữ này"
+                      className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-600 hover:text-white cursor-pointer"
                     >
-                      {fs.label}
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Xóa</span>
                     </button>
-                  ))}
-                </div>
+                  )}
 
-                {/* Chọn màu chữ */}
-                <div className="flex items-center gap-1.5 pr-2 border-r border-slate-800">
-                  {COLORS.map((c) => (
-                    <button
-                      key={c.value}
-                      type="button"
-                      onClick={() => setStrokeColor(c.value)}
-                      title={`Màu chữ: ${c.name}`}
-                      style={{ backgroundColor: c.value }}
-                      className={`h-5 w-5 rounded-full border transition-transform cursor-pointer ${
-                        strokeColor === c.value
-                          ? 'scale-125 ring-2 ring-indigo-400 border-white'
-                          : 'border-slate-600 opacity-75 hover:opacity-100'
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                {/* Chọn khung nền chữ */}
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setTextBgStyle('white')}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                      textBgStyle === 'white'
-                        ? 'bg-white text-slate-950 font-bold'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Nền trắng rõ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextBgStyle('yellow')}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                      textBgStyle === 'yellow'
-                        ? 'bg-amber-300 text-slate-950 font-bold'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Nhãn vàng
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextBgStyle('none')}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                      textBgStyle === 'none'
-                        ? 'bg-indigo-600 text-white font-bold'
-                        : 'bg-slate-800 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Trong suốt
-                  </button>
-                </div>
-              </div>
-
-              {/* Bảng Công thức Equation (Toán - Lý - Hóa) */}
-              <div className="mt-3 rounded-2xl border border-slate-800 bg-slate-950/90 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                    <span className="flex items-center gap-1 px-2 py-1 text-xs font-extrabold text-indigo-400 shrink-0">
-                      <Sigma className="w-4 h-4" />
-                      <span>Equation:</span>
-                    </span>
-                    {EQUATION_TABS.map((tab) => (
-                      <button
-                        key={tab.key}
-                        type="button"
-                        onClick={() => {
-                          setActiveEquationTab(tab.key);
-                          setShowEquationPalette(true);
-                        }}
-                        className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          activeEquationTab === tab.key && showEquationPalette
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTextDraftContent((prev) => formatQuickMathShorthand(prev))
-                    }
-                    title="Chuyển nhanh các ký tự x^2, H_2O, sqrt(), <=, >=, -> thành ký hiệu công thức đẹp"
-                    className="rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-bold text-indigo-300 hover:bg-indigo-500 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    ✨ Chuẩn hóa công thức (^2 → ²)
-                  </button>
-                </div>
-
-                {showEquationPalette && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-0.5">
-                    {EQUATION_SYMBOLS[activeEquationTab].map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        onClick={() => handleInsertEquationSymbol(item.insert)}
-                        title={item.title || item.insert}
-                        className={`rounded-xl border border-slate-800 bg-slate-900 hover:border-indigo-500/60 hover:bg-indigo-500/15 text-slate-100 font-mono transition-colors cursor-pointer ${
-                          activeEquationTab === 'templates'
-                            ? 'px-3 py-1.5 text-xs font-semibold'
-                            : 'px-2.5 py-1.5 text-sm font-bold min-w-[38px]'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Ô nhập nội dung văn bản & công thức */}
-              <div className="mt-3">
-                <textarea
-                  ref={textInputRef}
-                  rows={3}
-                  value={textDraftContent}
-                  onChange={(e) => setTextDraftContent(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                      e.preventDefault();
-                      handleSaveTextAnnotation();
-                    }
-                  }}
-                  placeholder="Nhập lời giải, nhận xét hoặc bấm chọn ký hiệu Toán / Lý / Hóa ở bảng Equation phía trên..."
-                  style={{
-                    fontWeight: textBold ? 700 : 400,
-                    fontStyle: textItalic ? 'italic' : 'normal',
-                    textDecoration: textUnderline ? 'underline' : 'none',
-                  }}
-                  className="w-full rounded-2xl border border-slate-700 bg-slate-950 p-3.5 text-base text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none leading-relaxed"
-                />
-                {textDraftContent.trim().length > 0 && (
-                  <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
-                    <div className="text-xs text-slate-400 truncate">
-                      <span>Xem trước công thức: </span>
-                      <strong
-                        style={{
-                          color:
-                            textBgStyle !== 'none' && strokeColor === '#FFFFFF'
-                              ? '#38BDF8'
-                              : strokeColor,
-                          fontStyle: textItalic ? 'italic' : 'normal',
-                          textDecoration: textUnderline ? 'underline' : 'none',
-                        }}
-                        className="text-sm font-bold"
-                      >
-                        {formatQuickMathShorthand(textDraftContent)}
-                      </strong>
-                    </div>
-                    <span className="text-[11px] text-slate-500 shrink-0 hidden sm:inline">
-                      Ctrl + Enter để chèn nhanh
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Nút hành động */}
-              <div className="mt-4 flex items-center justify-between gap-2">
-                {editingTextId ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const filtered = currentStrokes.filter((s) => s.id !== editingTextId);
-                      setStrokesMap((prev) => ({ ...prev, [currentBoardId]: filtered }));
-                      emitSync({ strokes: filtered });
-                      setIsTextModalOpen(false);
-                      setEditingTextId(null);
-                    }}
-                    className="flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-300 hover:bg-rose-600 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa ô chữ này</span>
-                  </button>
-                ) : (
-                  <div />
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsTextModalOpen(false);
-                      setEditingTextId(null);
-                    }}
-                    className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
                   <button
                     type="button"
                     onClick={handleSaveTextAnnotation}
-                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg hover:bg-indigo-500 transition-colors cursor-pointer"
+                    className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-extrabold text-white shadow-md hover:bg-indigo-500 transition-colors cursor-pointer"
                   >
-                    <Check className="w-4 h-4" />
-                    <span>{editingTextId ? 'Cập nhật lên bảng' : 'Chèn chữ lên bảng'}</span>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{editingTextId ? 'Cập nhật' : 'Chèn lên bảng'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsTextModalOpen(false);
+                      setEditingTextId(null);
+                    }}
+                    title="Đóng khung soạn chữ"
+                    className="rounded-lg border border-slate-700 bg-slate-800 p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Nội dung bên trong cuộn gọn gàng */}
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                {/* Thanh định dạng 1 dòng gọn gàng kiểu Word */}
+                <div className="flex items-center gap-1.5 rounded-xl bg-slate-950 px-2 py-1.5 border border-slate-800 overflow-x-auto no-scrollbar">
+                  <div className="flex items-center gap-0.5 pr-1.5 border-r border-slate-800 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTextBold((v) => !v)}
+                      title="In đậm (Bold)"
+                      className={`rounded-md p-1 text-xs font-bold transition-colors cursor-pointer ${
+                        textBold
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextItalic((v) => !v)}
+                      title="In nghiêng (Italic)"
+                      className={`rounded-md p-1 text-xs font-bold transition-colors cursor-pointer ${
+                        textItalic
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Italic className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextUnderline((v) => !v)}
+                      title="Gạch chân (Underline)"
+                      className={`rounded-md p-1 text-xs font-bold transition-colors cursor-pointer ${
+                        textUnderline
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Underline className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Chọn cỡ chữ gọn */}
+                  <div className="flex items-center gap-1 pr-1.5 border-r border-slate-800 shrink-0">
+                    {TEXT_FONT_SIZES.map((fs) => (
+                      <button
+                        key={fs.value}
+                        type="button"
+                        onClick={() => setTextFontSize(fs.value)}
+                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          textFontSize === fs.value
+                            ? 'bg-slate-800 text-sky-400 border border-sky-500/40'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {fs.value}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Chọn màu chữ */}
+                  <div className="flex items-center gap-1 pr-1.5 border-r border-slate-800 shrink-0">
+                    {COLORS.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        onClick={() => setStrokeColor(c.value)}
+                        title={`Màu chữ: ${c.name}`}
+                        style={{ backgroundColor: c.value }}
+                        className={`h-4 w-4 rounded-full border transition-transform cursor-pointer shrink-0 ${
+                          strokeColor === c.value
+                            ? 'scale-125 ring-2 ring-indigo-400 border-white'
+                            : 'border-slate-600 opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Chọn khung nền chữ */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTextBgStyle('white')}
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        textBgStyle === 'white'
+                          ? 'bg-white text-slate-950 font-bold'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Nền trắng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextBgStyle('yellow')}
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        textBgStyle === 'yellow'
+                          ? 'bg-amber-300 text-slate-950 font-bold'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Nhãn vàng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextBgStyle('none')}
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        textBgStyle === 'none'
+                          ? 'bg-indigo-600 text-white font-bold'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Trong suốt
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bảng Công thức Equation thu gọn */}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-2">
+                  <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowEquationPalette((v) => !v)}
+                        title="Ẩn/Hiện bảng ký hiệu công thức"
+                        className="flex items-center gap-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[11px] font-extrabold text-indigo-300 hover:bg-indigo-500/25 cursor-pointer shrink-0"
+                      >
+                        <Sigma className="w-3.5 h-3.5" />
+                        <span>{showEquationPalette ? 'Ẩn ký hiệu' : 'Hiện Equation'}</span>
+                      </button>
+                      {EQUATION_TABS.map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => {
+                            setActiveEquationTab(tab.key);
+                            setShowEquationPalette(true);
+                          }}
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            activeEquationTab === tab.key && showEquationPalette
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTextDraftContent((prev) => formatQuickMathShorthand(prev))
+                      }
+                      title="Đổi x^2 → x², H_2O → H₂O, sqrt() → √()"
+                      className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-bold text-indigo-300 hover:bg-indigo-500 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      ✨ ^2→²
+                    </button>
+                  </div>
+
+                  {showEquationPalette && (
+                    <div className="mt-1.5 flex flex-wrap gap-1 max-h-24 overflow-y-auto p-0.5">
+                      {EQUATION_SYMBOLS[activeEquationTab].map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => handleInsertEquationSymbol(item.insert)}
+                          title={item.title || item.insert}
+                          className={`rounded-lg border border-slate-800 bg-slate-900 hover:border-indigo-500/60 hover:bg-indigo-500/15 text-slate-100 font-mono transition-colors cursor-pointer ${
+                            activeEquationTab === 'templates'
+                              ? 'px-2 py-1 text-[11px] font-semibold'
+                              : 'px-2 py-1 text-xs font-bold min-w-[32px]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Ô nhập chữ & nút Chèn trực tiếp bên dưới */}
+                <div>
+                  <textarea
+                    ref={textInputRef}
+                    rows={2}
+                    value={textDraftContent}
+                    onChange={(e) => setTextDraftContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        handleSaveTextAnnotation();
+                      }
+                    }}
+                    placeholder="Gõ chữ, lời phê hoặc công thức (VD: x^2 + 2x + 1 = 0, H_2SO_4)..."
+                    style={{
+                      fontWeight: textBold ? 700 : 400,
+                      fontStyle: textItalic ? 'italic' : 'normal',
+                      textDecoration: textUnderline ? 'underline' : 'none',
+                    }}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none leading-snug"
+                  />
+
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-slate-400 truncate min-w-0">
+                      {textDraftContent.trim().length > 0 ? (
+                        <span>
+                          Xem trước:{' '}
+                          <strong
+                            style={{
+                              color:
+                                textBgStyle !== 'none' && strokeColor === '#FFFFFF'
+                                  ? '#38BDF8'
+                                  : strokeColor,
+                            }}
+                            className="font-bold"
+                          >
+                            {formatQuickMathShorthand(textDraftContent)}
+                          </strong>
+                        </span>
+                      ) : (
+                        <span>Mẹo: Kéo thanh tiêu đề trên cùng để di chuyển khung này</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTextModalOpen(false);
+                          setEditingTextId(null);
+                        }}
+                        className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700 cursor-pointer"
+                      >
+                        Đóng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveTextAnnotation}
+                        className="flex items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-lg hover:bg-indigo-500 transition-colors cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{editingTextId ? 'Cập nhật' : 'Chèn chữ lên bảng'}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
